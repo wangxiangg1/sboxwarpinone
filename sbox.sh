@@ -2321,28 +2321,29 @@ menu_tls_setup() {
     pause
 }
 
-_cf_speed_run_stack() {
-    _flag="$1"
-    _label="$2"
-    _ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-    _ref="https://speed.cloudflare.com/"
+_cf_speed_run_curl() {
+    _sp_label="$1"
+    shift
+    _sp_ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    _sp_ref="https://speed.cloudflare.com/"
 
-    info "▶ [$_label] 正在测试 100MB 下载..."
-    _dl=$(curl $_flag -s --max-time 60 -o /dev/null -A "$_ua" -e "$_ref" \
+    info "▶ [$_sp_label] 正在测试 100MB 下载..."
+    _sp_dl=$(curl "$@" -s --connect-timeout 8 --max-time 60 -o /dev/null -A "$_sp_ua" -e "$_sp_ref" \
         -w '%{http_code} %{time_total} %{speed_download}' \
-        'https://speed.cloudflare.com/__down?bytes=104857600')
-    echo "$_dl" | awk '{
+        'https://speed.cloudflare.com/__down?bytes=104857600' || true)
+    echo "$_sp_dl" | awk '{
         if ($1 == "200")
             printf "  下载(100MB) -> 状态:%s | 耗时:%.2fs | 平均:%.2f MB/s (%.2f Mbps)\n", $1, $2, $3/1048576, $3*8/1048576
         else
             printf "  下载失败    -> 状态:%s | 耗时:%.2fs (如遇 403/拦截可改测兜底源)\n", ($1==""?"超时":$1), $2+0
     }'
 
-    info "▶ [$_label] 正在测试 50MB 上传..."
-    _ul=$(head -c 52428800 /dev/zero | curl $_flag -s --max-time 60 -X POST -o /dev/null -A "$_ua" -e "$_ref" \
+    info "▶ [$_sp_label] 正在测试 50MB 流式上传..."
+    _sp_ul=$(dd if=/dev/zero bs=65536 count=800 2>/dev/null | \
+        curl "$@" -s --connect-timeout 8 --max-time 60 -X POST -T - -o /dev/null -A "$_sp_ua" -e "$_sp_ref" \
         -w '%{http_code} %{time_total} %{speed_upload}' \
-        --data-binary @- 'https://speed.cloudflare.com/__up')
-    echo "$_ul" | awk '{
+        'https://speed.cloudflare.com/__up' || true)
+    echo "$_sp_ul" | awk '{
         if ($1 == "200")
             printf "  上传(50MB)  -> 状态:%s | 耗时:%.2fs | 平均:%.2f MB/s (%.2f Mbps)\n", $1, $2, $3/1048576, $3*8/1048576
         else
@@ -2350,33 +2351,165 @@ _cf_speed_run_stack() {
     }'
 }
 
-cf_speedtest() {
-    command -v curl >/dev/null 2>&1 || { err "❌ 未安装 curl"; return 1; }
-    [ -n "${IPV4}${IPV6}${WARP_IPV4}${WARP_IPV6}" ] || detect_ip
-    _out4="${WARP_IPV4:-$IPV4}"
-    _out6="${WARP_IPV6:-$IPV6}"
-    line
-    echo "   Cloudflare 测速 (默认 100MB 下载 + 50MB 上传，约消耗 150MB 流量)"
-    line
-    if [ -n "$_out4" ] && [ -n "$_out6" ]; then
-        echo " 检测到双栈出口 (IPv4: $_out4 | IPv6: $_out6)"
-        menu_title "选择测速协议"
+_cf_speed_direct() {
+    _sp_stack_arg="${1:-}"
+    [ -n "${IPV4}${IPV6}" ] || detect_ip
+    if [ -n "$_sp_stack_arg" ]; then
+        case "$_sp_stack_arg" in
+            4|-4|v4) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+            6|-6|v6) _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
+            *)       _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+        esac
+        return 0
+    fi
+    if [ -n "$IPV4" ] && [ -n "$IPV6" ]; then
+        echo " 检测到双栈直连出口 (IPv4: $IPV4 | IPv6: $IPV6)"
+        menu_title "选择直连测速协议"
         menu_option 1 "仅测 IPv4（默认）"
         menu_option 2 "仅测 IPv6"
         menu_option 3 "IPv4 与 IPv6 都测"
         menu_option 0 "返回"
         ask "请选择 [0-3] (回车默认 1): "
         case "${REPLY:-1}" in
-            1) _cf_speed_run_stack "-4" "IPv4" ;;
-            2) _cf_speed_run_stack "-6" "IPv6" ;;
-            3) _cf_speed_run_stack "-4" "IPv4"; echo ""; _cf_speed_run_stack "-6" "IPv6" ;;
+            1) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+            2) _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
+            3) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4; echo ""; _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
             *) return 0 ;;
         esac
-    elif [ -n "$_out6" ]; then
-        _cf_speed_run_stack "-6" "IPv6"
+    elif [ -n "$IPV6" ]; then
+        _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6
     else
-        _cf_speed_run_stack "-4" "IPv4"
+        _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4
     fi
+}
+
+_cf_speed_warp() {
+    _sp_lane="${1:-}"
+    _sp_non_interactive="${2:-0}"
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+
+    _sp_warp_active=0
+    if command -v warp_is_paused >/dev/null 2>&1 && warp_is_paused; then
+        _sp_warp_active=0
+    elif [ "${WARP_MODE:-wg}" = "masque" ]; then
+        [ -f "$CONF_FILE" ] && jq -e '.route.final == "sbox-warp-auto"' "$CONF_FILE" >/dev/null 2>&1 && _sp_warp_active=1
+    else
+        if command -v wg >/dev/null 2>&1 && wg show sboxwg1 >/dev/null 2>&1; then
+            _sp_warp_active=1
+        fi
+    fi
+
+    if [ "$_sp_warp_active" != "1" ]; then
+        warn "⚠️ 当前未启用 WARP 或 WARP 已暂停"
+        if [ "$_sp_non_interactive" = "1" ]; then
+            return 1
+        fi
+        if confirm "是否改为绕过 WARP（直连测速）？"; then
+            _cf_speed_direct
+            return $?
+        fi
+        return 0
+    fi
+
+    if [ "${WARP_MODE:-wg}" = "masque" ]; then
+        _sp_port="$MASQUE_PORT_MAIN"
+        _sp_tag="MASQUE 主路"
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            if [ "$_sp_lane" = "backup" ]; then
+                _sp_port="$MASQUE_PORT_BACKUP"
+                _sp_tag="MASQUE 备路 HTTP/2"
+            elif [ "$_sp_lane" = "main" ] || [ "$_sp_non_interactive" = "1" ]; then
+                _sp_port="$MASQUE_PORT_MAIN"
+                _sp_tag="MASQUE 主路 l4-socks"
+            else
+                menu_title "选择 MASQUE 测速通道"
+                menu_option 1 "主路 l4-socks (127.0.0.1:${MASQUE_PORT_MAIN}，默认)"
+                menu_option 2 "备路 socks --http2 (127.0.0.1:${MASQUE_PORT_BACKUP})"
+                menu_option 0 "返回"
+                ask "请选择 [0-2] (回车默认 1): "
+                case "${REPLY:-1}" in
+                    1) _sp_port="$MASQUE_PORT_MAIN"; _sp_tag="MASQUE 主路 l4-socks" ;;
+                    2) _sp_port="$MASQUE_PORT_BACKUP"; _sp_tag="MASQUE 备路 HTTP/2" ;;
+                    *) return 0 ;;
+                esac
+            fi
+        fi
+
+        info "🔍 正在核验 ${_sp_tag} (127.0.0.1:${_sp_port}) 出口状态..."
+        _sp_trace=$(curl -fsS --socks5-hostname "127.0.0.1:${_sp_port}" --connect-timeout 5 --max-time 8 \
+            'https://1.1.1.1/cdn-cgi/trace' 2>/dev/null || true)
+        _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+        _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+        if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+            err "❌ ${_sp_tag} 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+            return 1
+        fi
+        info "✅ 已确认经 WARP 出口: ip=${_sp_ip} (warp=${_sp_w})"
+        # 走本地 127.0.0.1 SOCKS5 严禁给 curl 传 -6
+        _cf_speed_run_curl "$_sp_tag" --socks5-hostname "127.0.0.1:${_sp_port}"
+        return 0
+    fi
+
+    # 内核态 WireGuard 模式
+    _sp_wg_slot=""
+    if command -v warp_query_active_lane >/dev/null 2>&1; then
+        _sp_wg_slot=$(warp_query_active_lane 2>/dev/null || true)
+    fi
+    _sp_wg_iface="sboxwg${_sp_wg_slot:-1}"
+    if ! wg show "$_sp_wg_iface" >/dev/null 2>&1; then
+        for _sp_try in sboxwg1 sboxwg2 sboxwg3; do
+            if wg show "$_sp_try" >/dev/null 2>&1; then
+                _sp_wg_iface="$_sp_try"
+                break
+            fi
+        done
+    fi
+    info "🔍 正在核验内核态 WARP (${_sp_wg_iface}) 出口状态..."
+    _sp_trace=$(curl -fsS --noproxy '*' --interface "$_sp_wg_iface" --connect-timeout 5 --max-time 8 \
+        'https://www.cloudflare.com/cdn-cgi/trace' 2>/dev/null || true)
+    _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+    _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+    if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+        err "❌ ${_sp_wg_iface} 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+        return 1
+    fi
+    info "✅ 已确认经 WARP (${_sp_wg_iface}) 出口: ip=${_sp_ip} (warp=${_sp_w})"
+    _cf_speed_run_curl "WARP ${_sp_wg_iface}" --noproxy '*' --interface "$_sp_wg_iface" -4
+}
+
+cf_speedtest() {
+    command -v curl >/dev/null 2>&1 || { err "❌ 未安装 curl"; return 1; }
+    _sp_arg1="${1:-}"
+    _sp_arg2="${2:-}"
+
+    if [ "$_sp_arg1" = "direct" ]; then
+        line
+        echo "   Cloudflare 测速 · 绕过 WARP（直连，约消耗 150MB 流量）"
+        line
+        _cf_speed_direct "$_sp_arg2"
+        return $?
+    elif [ "$_sp_arg1" = "warp" ]; then
+        line
+        echo "   Cloudflare 测速 · 经 WARP 出口（约消耗 150MB 流量）"
+        line
+        _cf_speed_warp "$_sp_arg2" 1
+        return $?
+    fi
+
+    line
+    echo "   Cloudflare 测速 (100MB 下载 + 50MB 流式上传，约消耗 150MB 流量)"
+    line
+    menu_title "选择测速出口路径"
+    menu_option 1 "绕过 WARP（直连测速，测宿主机真实带宽，默认）"
+    menu_option 2 "经 WARP 测速（自动适配 MASQUE / WireGuard 出口）"
+    menu_option 0 "返回"
+    ask "请选择 [0-2] (回车默认 1): "
+    case "${REPLY:-1}" in
+        1) _cf_speed_direct ;;
+        2) _cf_speed_warp ;;
+        0|q|Q) return 0 ;;
+        *) warn "无效输入: $REPLY" ;;
+    esac
 }
 
 # === [module: 55_warp_kernel.sh] ===
@@ -2772,6 +2905,9 @@ warp_collect_channel_exit_ips() (
 warp_invalidate_exit_ip_cache() {
     WARP_EXIT_IP_CACHE_AT=0
     WARP_EXIT_IP_CACHE=""
+    MASQUE_EXIT_CACHE_AT=0
+    MASQUE_EXIT_CACHE_MAIN=""
+    MASQUE_EXIT_CACHE_BACKUP=""
 }
 
 warp_sbox_ipv6_exit() {
@@ -2781,6 +2917,13 @@ warp_sbox_ipv6_exit() {
         sbox-warp-auto|sbox-warp-1|sbox-warp-2|sbox-warp-3) ;;
         *) return 1 ;;
     esac
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_sbox_ipv6_exit >/dev/null 2>&1; then
+            masque_sbox_ipv6_exit
+            return $?
+        fi
+    fi
 
     _warp_v6_now=$(date +%s)
     case "$WARP_EXIT_IP_CACHE_AT" in
@@ -4141,6 +4284,9 @@ WARP_MODE="wg"
 MASQUE_ARCH="dual"
 MASQUE_PORT_MAIN="40000"
 MASQUE_PORT_BACKUP="40001"
+MASQUE_EXIT_CACHE_AT=0
+MASQUE_EXIT_CACHE_MAIN=""
+MASQUE_EXIT_CACHE_BACKUP=""
 
 warp_load_mode_env() {
     WARP_MODE="wg"
@@ -4792,14 +4938,65 @@ masque_probe_port() {
     printf '%s|%s|%s\n' "${_mq_v4:-未获取}" "${_mq_v6:-未获取}" "$_mq_wok"
 }
 
+masque_collect_exit_cache() {
+    warp_load_mode_env
+    _mq_now=$(date +%s)
+    case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
+    if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+        return 0
+    fi
+    _mq_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-ip.XXXXXX") || return 1
+    if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
+        (masque_probe_port "$MASQUE_PORT_MAIN" > "${_mq_tmpdir}/main") &
+    else
+        printf '未运行|未运行|off\n' > "${_mq_tmpdir}/main"
+    fi
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        if [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+            (masque_probe_port "$MASQUE_PORT_BACKUP" > "${_mq_tmpdir}/bak") &
+        else
+            printf '未运行|未运行|off\n' > "${_mq_tmpdir}/bak"
+        fi
+    fi
+    wait
+    MASQUE_EXIT_CACHE_MAIN=$(cat "${_mq_tmpdir}/main" 2>/dev/null || printf '未获取|未获取|off')
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        MASQUE_EXIT_CACHE_BACKUP=$(cat "${_mq_tmpdir}/bak" 2>/dev/null || printf '未获取|未获取|off')
+    else
+        MASQUE_EXIT_CACHE_BACKUP=""
+    fi
+    rm -rf "$_mq_tmpdir"
+    MASQUE_EXIT_CACHE_AT="$_mq_now"
+}
+
+masque_sbox_ipv6_exit() {
+    masque_collect_exit_cache >/dev/null 2>&1 || return 1
+    _mq_v6_1=${MASQUE_EXIT_CACHE_MAIN#*|}
+    _mq_v6_1=${_mq_v6_1%%|*}
+    if is_public_ipv6 "$_mq_v6_1"; then
+        printf '%s\n' "$_mq_v6_1"
+        return 0
+    fi
+    if [ -n "$MASQUE_EXIT_CACHE_BACKUP" ]; then
+        _mq_v6_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
+        _mq_v6_2=${_mq_v6_2%%|*}
+        if is_public_ipv6 "$_mq_v6_2"; then
+            printf '%s\n' "$_mq_v6_2"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 masque_show_channel_summary() {
     warp_load_mode_env
+    masque_collect_exit_cache >/dev/null 2>&1 || true
     _mq_default=$(jq -r '.route.final // "direct"' "$CONF_FILE" 2>/dev/null || printf '未知')
     if [ "$_mq_default" = "sbox-warp-auto" ]; then
         printf '  WARP 模式  MASQUE (usque) · %s\n' "$(masque_arch_label "$MASQUE_ARCH")"
         _mq_active=$(warp_query_active_lane 2>/dev/null || true)
         if [ -n "$_mq_active" ]; then
-            printf '  当前胜出  sbox-warp-%s\n' "$_mq_active"
+            printf '  当前胜出  %b[%s]%b sbox-warp-%s\n' "$C_G" "$_mq_active" "$C_N" "$_mq_active"
         fi
     elif warp_is_paused; then
         printf '  WARP 模式  MASQUE (usque 已暂停，当前出站: %s)\n' "$_mq_default"
@@ -4808,10 +5005,18 @@ masque_show_channel_summary() {
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
-    printf '  %b[主路]%b 127.0.0.1:%s (%s)\n' "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1"
+    _mq_v4_1=${MASQUE_EXIT_CACHE_MAIN%%|*}
+    _mq_r_1=${MASQUE_EXIT_CACHE_MAIN#*|}
+    _mq_v6_1=${_mq_r_1%%|*}
+    printf '  %b[主路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
+        "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1" "${_mq_v4_1:-未获取}" "${_mq_v6_1:-未获取}"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
-        printf '  %b[备路]%b 127.0.0.1:%s (%s, HTTP/2 兜底)\n' "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2"
+        _mq_v4_2=${MASQUE_EXIT_CACHE_BACKUP%%|*}
+        _mq_r_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
+        _mq_v6_2=${_mq_r_2%%|*}
+        printf '  %b[备路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
+            "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2" "${_mq_v4_2:-未获取}" "${_mq_v6_2:-未获取}"
     fi
 }
 
@@ -5046,40 +5251,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBDZXl0TUhYV2hnbit3MzBo
-akErWFR3IDE0CnFHeVNEVHNBdXFSSUlOQTdEcTFJOExnaEk2VnJGbDRmT0F3VzZq
-SFI0cHMKLS0tIE00MVRmS3d2QzR3blJBMGdrckYwTk8xem9wcDM3OVEwMmZtQm1u
-TFAzV3cKrzPj6H2Pmi60pRkw7rAFCZhaNR+TSmyOa0Mr0ETJ2v+RvmwH0GooyiXs
-7N3IjwKu1KRu5e/oA/6pg0cCHkPMoZJ+vkBIMzvJqthpXK9eF68xY9KB79kr5eOR
-SvpxJmNsS8VKHAlIlY0MGCpxhEShqxqmmw0C5XXCZuCxfgyyyFIsgJvek3ZavC2F
-anCDJDoMIYd2PlAVvO18kUJ06UhDU5LFQURhm80jEc3RAp7E2Cryg/xHsQc3xrKR
-Uy+Lhg2Glr1nEAONvltMxKyLrxUwObSDhMul5UT85PrE7whLXOSFjPs7n8Wkg6H9
-4vpmEoaRimTx9TdOuuUrwixTg0G+Ok4BQwgVOr8JxEuE7/X22NT+t9ErzQ4rTgcS
-NfRyMsKp8D3J2rs3v8PgQZ80uhw87DC1V1SAmbLLNAdEq/N46u2AifpvJuHAKN8T
-STo6ah8Q1kT5edaR6iU05ep9Ks4W3RHXambR8vZLXa08kk7Viu/R1G2CTNB0T1CG
-iBEPRhjVeX+0gEGHkZ75F3nPt7t/WlN3X/Gr8OjqRzx3GTAdMEPD3K4O4TyugQiT
-hc8H0MYwc03y8EUXCNPdgjNroje+0ntiqvkTY8iwaJz16iPEdbW+GIihJdqk5mOq
-QUn4N9VBosN4dMRZs28tHPvVo+RFtFBzfTX+cgky31CFEvIv8oyg1nweMelt+NCS
-cFmwqa4ofIIaMz5eU6SHz5djUh9cKoR+lUGddlaQcLqYfBhPs5iPk15GJaSnRQd0
-NFnN4fZz4DN1TNmwT44e0V3NuKW6DoH33JKmXO4JGLihxdsp5Q5Qk+zVQZtR9nzS
-lCa+hpQndC0QRHEbfZsV1pmwnPkNFLYlAgMew0DbIRRKEyEwA5YxJR6pwUo64YTy
-l8gItIMh0XGCUK2bQtykEgXsWalIgs/iEIRLdAeUDArXWKUSCy7pdUNTEP+VgwL4
-wW9WQUey5gtt3r0dS/k7WVAXUfPIlCteq4c62EkcFV4e01uqAGpFpkec5k5eROdF
-DWCfFMbljHmz5lIHunk/eUO1iSXc4gS5MbtDa2FmNlWecrYVZ2IuxSjL9NZJFpBX
-l61a1fN/JA+sBv/k2LarftvUIqo6k5i3FtV/3aT7gNW9zL3RN3flU6FpEkTGc65G
-s2pAy6H2rjxMszfy8TxUE4Khb2ZQcygqoB1ue3CxZLKJEUcXlbZtx93RcMmqinsA
-oYFA0eQGJC8jRT2A2KPIuyImue3nSeTrNfM2R46g3GTFMPhCIoNxg8HNQ7u0DJeC
-0gY2n55leGWaTKygQwxOCOmcucKx4yBFqRbNoaqo92wa8NqDMPl79OleIvaNFg5A
-NQ2D1AdBF//m+NRh92j7AXtVXIIiulJYH9TlnCxv4JyeRkXvWZ0TyuwsHIg3VQXS
-nm976kbFxCpIK3xjV6CIpYUVwYrbTP250Ui7NHwtmxGgpi641QuDRyblKeFhGKAR
-DpsqGDOhq46nIsaDSgOTmsHW5ZWgpz235kiC9KPbDstc4ofykea13VRLqBA987q7
-43qvRuEcUG/vH/o8L7BbpvcDG8ZRS52JZ/WMyrskfLvqBZS7jmZ6NcXBmlpb3uNc
-d50g+cHt/GTDVQXXhTkDRZS8LVIK3s0ewdcEcR9RdU8fcxKTHWkDNYgNTUYyylt7
-5RIFPtX075HxaNpO+AdWz9/3FrY6b2dlXYTl10cAwVAxjm+SbKArtiITAxrx+b1C
-Uw7ESJn66Esno5A6TF5MpQjAOKA2qjiaTvn8X9Y8+jad54p0lZfBo6VjUU2ptBDb
-3pj4fRqiycSReCDGwnQb5MCl2E5ybwuQWuTDJ0KBKAHJrQ7qu/A480AFXR5GpwIp
-pdUVXklB1omQQJZe2/iqho8TR24ZnAFV7jyJCC3TRWDAw0z8g2HEff5ZC/CuG3TM
-SOQ5QbJxizR68p8TFop5QwsZ5HMc
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA0eUQrWnJNNmhXUDgyOFIz
+NW1RT0JnIDE0ClZsaGFGcDVOT29Nc1JEVVk3R2dxMGQ1THJRT2U2N2FqL0JQNlNU
+Y0dJSVUKLS0tIElaMjljZHBBMzh4TFRTZDV3Z0x3STVPajEyZy9aRUYxNUlOMkVD
+TjBSc0UKxLkB3jluH0Yxjbgt+BImE85sNolJ2cMKUUv8kkatzg8Hn0tU11afIMCX
+o3RNmUuSm9n441SNOcpHMiwdWSvyoNb5hTzKgppAm5CXh0rC9PpIxNnRuNb0Y/wY
+HTrfG1NI6Wb/7xzo+o2ijbmOjIdIGNXzB8/I040w+S+61pVmMvA4sbU1v5FnbiMp
+jpRoej+7efjXqeVJnPS3mVZdCdGcMwcyy+DlSelv7QHSq3yG/80GjJOam2vCCUjs
+ZeYIGtT74h8bCxlUvG2630xhWwslwAxQY7dODdasy+/LTkm/kvtkO1xyWIq1R+zF
+++QBvvKm/VfiNpAJxu0vNQu24QHLJZyZ/sc54wQq5FCq91L9O0b0oAcAPMC43E2v
+kKJO79Z6g18BlrX9rPWwthP65iHOdi0h4Jg2AlOKTiBdIuwWXYXZn0MtgwTdozm/
+XSkma8nM0p6tCHt0ZyVSGrfAFpA3pJbuP+PVuUAv+hD7HmQOCKIFIGwKc0keT92l
+KOWWJRkdpFMMEAM05gnct/b3jTlRLV873NrlFX0/UpFH45lcuU8acP1ra3bQk8Fj
+2Cyuq6BLeWdCsp601vibbVqW07njCBToV+5xoEnCrFzlrcNy/EPPuonokz1lplAY
+V4PwYwV4Cxy69w4aE7lzhaVRaxTV2Hv9UIAqNHKyy99EmFL+sm5ZRzbABq/Eqwdj
+RSoOxDH5JUtauG3mHdXF5UlzLbaJAFfEhHiIFWeKNIAOIBHqpGIwmRuk42BuDBdG
+yL7i/BPzT20QUYgCMOYxiwL96byxKiXYXJx4ap9c3oIpgejaM2eUiiNL396MY0IX
+/E6Qo9n5DbUCt6vGPEI8fo8YwJfr/zWf9qKpDHPuhWPF7WDAqwVfERohwKCSACF9
+MVwaNBQ8chJdJ+S28nzMJxyUNsZNWTnfOI5bMUgT4y/8W8CKWRzByjOymd/fUcbh
+PZ8c2tQSF/ZONHOCrr9bebZgKJymoKohPHjxb+YyFjRguV4tKJGBfzNwHfZvN+4k
+3W67muZJlvcVRrgz+Qes9ndVoeAhEEBUoRmgbDtoFdZomhce+3IxSNlPbcReWN3W
+jj4THTLyQ0Z9H/LuIT/oF4fgRvVR3gOIQtIV/qB3Vv1ecFuMcoHA1bSyMS3B47xy
+cF8dwIRs3eVMHDBSS/TTW9lQDGB2iYHJpQ4LTseMbZSMiJFaZiFOU0h0oo7HNbcI
+DBVDnUN0hSAPMJ3oaEHfU/OlM3NMHezSOKbSk2OcP2TC5Z+LkNe3pzoJvS5zKOTW
+Q4DH/388/PhDLM5u3ace8VPZciC7JE77XK2pWHTZOHLGSIfpiHbhk5rico4X7QeO
+FY54EXNvm6miq42r52dgIGKlU4SphlhOUAlyzRTimGJ4e1HschO1ElG6eV6pIZIL
+KRF/ZNjVj6P0f9xiMmrHAxTTH03BdwCYuNXisGvMTDPK7Vp7Gmd0K51roPaLrbdF
+EwEPnqxdeo0qsNubzJoKhmH6FbfqCVNZUNfJf9TTmLbEzsQxn0+wAfpVcguNeNaT
+DjnphxK7DbCTN3UcA5luteH5BlLhjWbPRWnLKHcuGI5wZmnCRgOfWWVDOf4jgBrg
+4YhtuMy2dIzrcgfIobsfCPT0xApQWoAPSnEPQzBLJqZYGZPyyLejeER8EpQQ5+i+
+ZLD6XvDTqjrIwvwbaIDrMtUKryyjrxBIiFNO5tXbjPbD0m/RK2Vf83FVWW1jt0TJ
+wxY7qKs+KoT8pBoTwEh8zoYzwwU/VeMAC3TjM0J3dzM3O1Ej3FPAjriuVNl8KyqV
+ACZ7HRMLXZDa9kVg1/qQZx6gC/72GUHjOO/t/iZyk0WjcQalIbvicz+H/jYyhkMM
+w3JhE0XriqVsXAFPGezArJ54HD2JX8uNAv6i7AD04tR9KhasBdReK11gQ3JplptJ
+VPEJtAsUVJR77fwVmQDdqyMls4yu
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -5345,7 +5550,7 @@ if is_installed; then
     case "$1" in
         link)  show_links_menu; exit 0 ;;
         list)  list_nodes_brief; exit 0 ;;
-        speed) cf_speedtest; exit 0 ;;
+        speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
         *)     main_menu ;;
     esac
