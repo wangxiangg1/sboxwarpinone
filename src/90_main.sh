@@ -258,7 +258,7 @@ if is_installed; then
     case "$1" in
         link)  show_links_menu; exit 0 ;;
         list)  list_nodes_brief; exit 0 ;;
-        speed) cf_speedtest; exit 0 ;;
+        speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
         *)     main_menu ;;
     esac

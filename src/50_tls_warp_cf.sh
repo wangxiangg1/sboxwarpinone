@@ -356,28 +356,29 @@ menu_tls_setup() {
     pause
 }
 
-_cf_speed_run_stack() {
-    _flag="$1"
-    _label="$2"
-    _ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-    _ref="https://speed.cloudflare.com/"
+_cf_speed_run_curl() {
+    _sp_label="$1"
+    shift
+    _sp_ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    _sp_ref="https://speed.cloudflare.com/"
 
-    info "▶ [$_label] 正在测试 100MB 下载..."
-    _dl=$(curl $_flag -s --max-time 60 -o /dev/null -A "$_ua" -e "$_ref" \
+    info "▶ [$_sp_label] 正在测试 100MB 下载..."
+    _sp_dl=$(curl "$@" -s --connect-timeout 8 --max-time 60 -o /dev/null -A "$_sp_ua" -e "$_sp_ref" \
         -w '%{http_code} %{time_total} %{speed_download}' \
-        'https://speed.cloudflare.com/__down?bytes=104857600')
-    echo "$_dl" | awk '{
+        'https://speed.cloudflare.com/__down?bytes=104857600' || true)
+    echo "$_sp_dl" | awk '{
         if ($1 == "200")
             printf "  下载(100MB) -> 状态:%s | 耗时:%.2fs | 平均:%.2f MB/s (%.2f Mbps)\n", $1, $2, $3/1048576, $3*8/1048576
         else
             printf "  下载失败    -> 状态:%s | 耗时:%.2fs (如遇 403/拦截可改测兜底源)\n", ($1==""?"超时":$1), $2+0
     }'
 
-    info "▶ [$_label] 正在测试 50MB 上传..."
-    _ul=$(head -c 52428800 /dev/zero | curl $_flag -s --max-time 60 -X POST -o /dev/null -A "$_ua" -e "$_ref" \
+    info "▶ [$_sp_label] 正在测试 50MB 流式上传..."
+    _sp_ul=$(dd if=/dev/zero bs=65536 count=800 2>/dev/null | \
+        curl "$@" -s --connect-timeout 8 --max-time 60 -X POST -T - -o /dev/null -A "$_sp_ua" -e "$_sp_ref" \
         -w '%{http_code} %{time_total} %{speed_upload}' \
-        --data-binary @- 'https://speed.cloudflare.com/__up')
-    echo "$_ul" | awk '{
+        'https://speed.cloudflare.com/__up' || true)
+    echo "$_sp_ul" | awk '{
         if ($1 == "200")
             printf "  上传(50MB)  -> 状态:%s | 耗时:%.2fs | 平均:%.2f MB/s (%.2f Mbps)\n", $1, $2, $3/1048576, $3*8/1048576
         else
@@ -385,31 +386,163 @@ _cf_speed_run_stack() {
     }'
 }
 
-cf_speedtest() {
-    command -v curl >/dev/null 2>&1 || { err "❌ 未安装 curl"; return 1; }
-    [ -n "${IPV4}${IPV6}${WARP_IPV4}${WARP_IPV6}" ] || detect_ip
-    _out4="${WARP_IPV4:-$IPV4}"
-    _out6="${WARP_IPV6:-$IPV6}"
-    line
-    echo "   Cloudflare 测速 (默认 100MB 下载 + 50MB 上传，约消耗 150MB 流量)"
-    line
-    if [ -n "$_out4" ] && [ -n "$_out6" ]; then
-        echo " 检测到双栈出口 (IPv4: $_out4 | IPv6: $_out6)"
-        menu_title "选择测速协议"
+_cf_speed_direct() {
+    _sp_stack_arg="${1:-}"
+    [ -n "${IPV4}${IPV6}" ] || detect_ip
+    if [ -n "$_sp_stack_arg" ]; then
+        case "$_sp_stack_arg" in
+            4|-4|v4) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+            6|-6|v6) _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
+            *)       _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+        esac
+        return 0
+    fi
+    if [ -n "$IPV4" ] && [ -n "$IPV6" ]; then
+        echo " 检测到双栈直连出口 (IPv4: $IPV4 | IPv6: $IPV6)"
+        menu_title "选择直连测速协议"
         menu_option 1 "仅测 IPv4（默认）"
         menu_option 2 "仅测 IPv6"
         menu_option 3 "IPv4 与 IPv6 都测"
         menu_option 0 "返回"
         ask "请选择 [0-3] (回车默认 1): "
         case "${REPLY:-1}" in
-            1) _cf_speed_run_stack "-4" "IPv4" ;;
-            2) _cf_speed_run_stack "-6" "IPv6" ;;
-            3) _cf_speed_run_stack "-4" "IPv4"; echo ""; _cf_speed_run_stack "-6" "IPv6" ;;
+            1) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4 ;;
+            2) _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
+            3) _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4; echo ""; _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6 ;;
             *) return 0 ;;
         esac
-    elif [ -n "$_out6" ]; then
-        _cf_speed_run_stack "-6" "IPv6"
+    elif [ -n "$IPV6" ]; then
+        _cf_speed_run_curl "直连 IPv6" --noproxy '*' -6
     else
-        _cf_speed_run_stack "-4" "IPv4"
+        _cf_speed_run_curl "直连 IPv4" --noproxy '*' -4
     fi
+}
+
+_cf_speed_warp() {
+    _sp_lane="${1:-}"
+    _sp_non_interactive="${2:-0}"
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+
+    _sp_warp_active=0
+    if command -v warp_is_paused >/dev/null 2>&1 && warp_is_paused; then
+        _sp_warp_active=0
+    elif [ "${WARP_MODE:-wg}" = "masque" ]; then
+        [ -f "$CONF_FILE" ] && jq -e '.route.final == "sbox-warp-auto"' "$CONF_FILE" >/dev/null 2>&1 && _sp_warp_active=1
+    else
+        if command -v wg >/dev/null 2>&1 && wg show sboxwg1 >/dev/null 2>&1; then
+            _sp_warp_active=1
+        fi
+    fi
+
+    if [ "$_sp_warp_active" != "1" ]; then
+        warn "⚠️ 当前未启用 WARP 或 WARP 已暂停"
+        if [ "$_sp_non_interactive" = "1" ]; then
+            return 1
+        fi
+        if confirm "是否改为绕过 WARP（直连测速）？"; then
+            _cf_speed_direct
+            return $?
+        fi
+        return 0
+    fi
+
+    if [ "${WARP_MODE:-wg}" = "masque" ]; then
+        _sp_port="$MASQUE_PORT_MAIN"
+        _sp_tag="MASQUE 主路"
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            if [ "$_sp_lane" = "backup" ]; then
+                _sp_port="$MASQUE_PORT_BACKUP"
+                _sp_tag="MASQUE 备路 HTTP/2"
+            elif [ "$_sp_lane" = "main" ] || [ "$_sp_non_interactive" = "1" ]; then
+                _sp_port="$MASQUE_PORT_MAIN"
+                _sp_tag="MASQUE 主路 l4-socks"
+            else
+                menu_title "选择 MASQUE 测速通道"
+                menu_option 1 "主路 l4-socks (127.0.0.1:${MASQUE_PORT_MAIN}，默认)"
+                menu_option 2 "备路 socks --http2 (127.0.0.1:${MASQUE_PORT_BACKUP})"
+                menu_option 0 "返回"
+                ask "请选择 [0-2] (回车默认 1): "
+                case "${REPLY:-1}" in
+                    1) _sp_port="$MASQUE_PORT_MAIN"; _sp_tag="MASQUE 主路 l4-socks" ;;
+                    2) _sp_port="$MASQUE_PORT_BACKUP"; _sp_tag="MASQUE 备路 HTTP/2" ;;
+                    *) return 0 ;;
+                esac
+            fi
+        fi
+
+        info "🔍 正在核验 ${_sp_tag} (127.0.0.1:${_sp_port}) 出口状态..."
+        _sp_trace=$(curl -fsS --socks5-hostname "127.0.0.1:${_sp_port}" --connect-timeout 5 --max-time 8 \
+            'https://1.1.1.1/cdn-cgi/trace' 2>/dev/null || true)
+        _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+        _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+        if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+            err "❌ ${_sp_tag} 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+            return 1
+        fi
+        info "✅ 已确认经 WARP 出口: ip=${_sp_ip} (warp=${_sp_w})"
+        # 走本地 127.0.0.1 SOCKS5 严禁给 curl 传 -6
+        _cf_speed_run_curl "$_sp_tag" --socks5-hostname "127.0.0.1:${_sp_port}"
+        return 0
+    fi
+
+    # 内核态 WireGuard 模式
+    _sp_wg_slot=""
+    if command -v warp_query_active_lane >/dev/null 2>&1; then
+        _sp_wg_slot=$(warp_query_active_lane 2>/dev/null || true)
+    fi
+    _sp_wg_iface="sboxwg${_sp_wg_slot:-1}"
+    if ! wg show "$_sp_wg_iface" >/dev/null 2>&1; then
+        for _sp_try in sboxwg1 sboxwg2 sboxwg3; do
+            if wg show "$_sp_try" >/dev/null 2>&1; then
+                _sp_wg_iface="$_sp_try"
+                break
+            fi
+        done
+    fi
+    info "🔍 正在核验内核态 WARP (${_sp_wg_iface}) 出口状态..."
+    _sp_trace=$(curl -fsS --noproxy '*' --interface "$_sp_wg_iface" --connect-timeout 5 --max-time 8 \
+        'https://www.cloudflare.com/cdn-cgi/trace' 2>/dev/null || true)
+    _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+    _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+    if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+        err "❌ ${_sp_wg_iface} 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+        return 1
+    fi
+    info "✅ 已确认经 WARP (${_sp_wg_iface}) 出口: ip=${_sp_ip} (warp=${_sp_w})"
+    _cf_speed_run_curl "WARP ${_sp_wg_iface}" --noproxy '*' --interface "$_sp_wg_iface" -4
+}
+
+cf_speedtest() {
+    command -v curl >/dev/null 2>&1 || { err "❌ 未安装 curl"; return 1; }
+    _sp_arg1="${1:-}"
+    _sp_arg2="${2:-}"
+
+    if [ "$_sp_arg1" = "direct" ]; then
+        line
+        echo "   Cloudflare 测速 · 绕过 WARP（直连，约消耗 150MB 流量）"
+        line
+        _cf_speed_direct "$_sp_arg2"
+        return $?
+    elif [ "$_sp_arg1" = "warp" ]; then
+        line
+        echo "   Cloudflare 测速 · 经 WARP 出口（约消耗 150MB 流量）"
+        line
+        _cf_speed_warp "$_sp_arg2" 1
+        return $?
+    fi
+
+    line
+    echo "   Cloudflare 测速 (100MB 下载 + 50MB 流式上传，约消耗 150MB 流量)"
+    line
+    menu_title "选择测速出口路径"
+    menu_option 1 "绕过 WARP（直连测速，测宿主机真实带宽，默认）"
+    menu_option 2 "经 WARP 测速（自动适配 MASQUE / WireGuard 出口）"
+    menu_option 0 "返回"
+    ask "请选择 [0-2] (回车默认 1): "
+    case "${REPLY:-1}" in
+        1) _cf_speed_direct ;;
+        2) _cf_speed_warp ;;
+        0|q|Q) return 0 ;;
+        *) warn "无效输入: $REPLY" ;;
+    esac
 }

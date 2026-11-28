@@ -390,6 +390,9 @@ warp_collect_channel_exit_ips() (
 warp_invalidate_exit_ip_cache() {
     WARP_EXIT_IP_CACHE_AT=0
     WARP_EXIT_IP_CACHE=""
+    MASQUE_EXIT_CACHE_AT=0
+    MASQUE_EXIT_CACHE_MAIN=""
+    MASQUE_EXIT_CACHE_BACKUP=""
 }
 
 warp_sbox_ipv6_exit() {
@@ -399,6 +402,13 @@ warp_sbox_ipv6_exit() {
         sbox-warp-auto|sbox-warp-1|sbox-warp-2|sbox-warp-3) ;;
         *) return 1 ;;
     esac
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_sbox_ipv6_exit >/dev/null 2>&1; then
+            masque_sbox_ipv6_exit
+            return $?
+        fi
+    fi
 
     _warp_v6_now=$(date +%s)
     case "$WARP_EXIT_IP_CACHE_AT" in

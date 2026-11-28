@@ -14,6 +14,9 @@ WARP_MODE="wg"
 MASQUE_ARCH="dual"
 MASQUE_PORT_MAIN="40000"
 MASQUE_PORT_BACKUP="40001"
+MASQUE_EXIT_CACHE_AT=0
+MASQUE_EXIT_CACHE_MAIN=""
+MASQUE_EXIT_CACHE_BACKUP=""
 
 warp_load_mode_env() {
     WARP_MODE="wg"
@@ -665,14 +668,65 @@ masque_probe_port() {
     printf '%s|%s|%s\n' "${_mq_v4:-未获取}" "${_mq_v6:-未获取}" "$_mq_wok"
 }
 
+masque_collect_exit_cache() {
+    warp_load_mode_env
+    _mq_now=$(date +%s)
+    case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
+    if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+        return 0
+    fi
+    _mq_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-ip.XXXXXX") || return 1
+    if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
+        (masque_probe_port "$MASQUE_PORT_MAIN" > "${_mq_tmpdir}/main") &
+    else
+        printf '未运行|未运行|off\n' > "${_mq_tmpdir}/main"
+    fi
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        if [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+            (masque_probe_port "$MASQUE_PORT_BACKUP" > "${_mq_tmpdir}/bak") &
+        else
+            printf '未运行|未运行|off\n' > "${_mq_tmpdir}/bak"
+        fi
+    fi
+    wait
+    MASQUE_EXIT_CACHE_MAIN=$(cat "${_mq_tmpdir}/main" 2>/dev/null || printf '未获取|未获取|off')
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        MASQUE_EXIT_CACHE_BACKUP=$(cat "${_mq_tmpdir}/bak" 2>/dev/null || printf '未获取|未获取|off')
+    else
+        MASQUE_EXIT_CACHE_BACKUP=""
+    fi
+    rm -rf "$_mq_tmpdir"
+    MASQUE_EXIT_CACHE_AT="$_mq_now"
+}
+
+masque_sbox_ipv6_exit() {
+    masque_collect_exit_cache >/dev/null 2>&1 || return 1
+    _mq_v6_1=${MASQUE_EXIT_CACHE_MAIN#*|}
+    _mq_v6_1=${_mq_v6_1%%|*}
+    if is_public_ipv6 "$_mq_v6_1"; then
+        printf '%s\n' "$_mq_v6_1"
+        return 0
+    fi
+    if [ -n "$MASQUE_EXIT_CACHE_BACKUP" ]; then
+        _mq_v6_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
+        _mq_v6_2=${_mq_v6_2%%|*}
+        if is_public_ipv6 "$_mq_v6_2"; then
+            printf '%s\n' "$_mq_v6_2"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 masque_show_channel_summary() {
     warp_load_mode_env
+    masque_collect_exit_cache >/dev/null 2>&1 || true
     _mq_default=$(jq -r '.route.final // "direct"' "$CONF_FILE" 2>/dev/null || printf '未知')
     if [ "$_mq_default" = "sbox-warp-auto" ]; then
         printf '  WARP 模式  MASQUE (usque) · %s\n' "$(masque_arch_label "$MASQUE_ARCH")"
         _mq_active=$(warp_query_active_lane 2>/dev/null || true)
         if [ -n "$_mq_active" ]; then
-            printf '  当前胜出  sbox-warp-%s\n' "$_mq_active"
+            printf '  当前胜出  %b[%s]%b sbox-warp-%s\n' "$C_G" "$_mq_active" "$C_N" "$_mq_active"
         fi
     elif warp_is_paused; then
         printf '  WARP 模式  MASQUE (usque 已暂停，当前出站: %s)\n' "$_mq_default"
@@ -681,10 +735,18 @@ masque_show_channel_summary() {
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
-    printf '  %b[主路]%b 127.0.0.1:%s (%s)\n' "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1"
+    _mq_v4_1=${MASQUE_EXIT_CACHE_MAIN%%|*}
+    _mq_r_1=${MASQUE_EXIT_CACHE_MAIN#*|}
+    _mq_v6_1=${_mq_r_1%%|*}
+    printf '  %b[主路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
+        "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1" "${_mq_v4_1:-未获取}" "${_mq_v6_1:-未获取}"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
-        printf '  %b[备路]%b 127.0.0.1:%s (%s, HTTP/2 兜底)\n' "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2"
+        _mq_v4_2=${MASQUE_EXIT_CACHE_BACKUP%%|*}
+        _mq_r_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
+        _mq_v6_2=${_mq_r_2%%|*}
+        printf '  %b[备路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
+            "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2" "${_mq_v4_2:-未获取}" "${_mq_v6_2:-未获取}"
     fi
 }
 
