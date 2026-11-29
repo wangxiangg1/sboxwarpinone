@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.5"
+SCRIPT_VERSION="1.2.6"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -183,9 +183,16 @@ render_mem_bar() {
     _rm_b2=""; _rm_i=0
     while [ "$_rm_i" -lt "$_rm_empty" ]; do _rm_b2="${_rm_b2}░"; _rm_i=$((_rm_i + 1)); done
 
-    printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
-        "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
-        "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
+    _rm_sb_gm="${1:-}"
+    if [ -n "$_rm_sb_gm" ]; then
+        printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB  %b|%b  %bGOMEMLIMIT%b %b%s%b\n' \
+            "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+            "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_L" "$C_N" "$C_D" "$C_N" "$C_G" "$_rm_sb_gm" "$C_N"
+    else
+        printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
+            "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+            "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
+    fi
 }
 
 confirm() {
@@ -5398,6 +5405,18 @@ masque_show_channel_summary() {
         printf '  WARP 模式  MASQUE (usque，当前出站: %s)\n' "$_mq_default"
     fi
 
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
+        _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
+        printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N" \
+            "$C_L" "$C_N" "$C_Y" "${_mq_bg%%|*}" "$C_N" "$C_D" "${_mq_bg##*|}" "$C_N"
+    else
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
+        printf '  %b内存配额%b  单路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N"
+    fi
+
     _mq_st1=$(masque_service_state "sbox-usque")
     if [ "$_mq_st1" = "运行中" ]; then
         _mq_badge1="${C_G}● 运行中${C_N}"
@@ -5556,11 +5575,13 @@ masque_status() {
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
         _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
-        printf '  内存配额  主路 %s (GOGC=%s) | 备路 %s (GOGC=%s)\n' \
-            "${_mq_mg%%|*}" "${_mq_mg##*|}" "${_mq_bg%%|*}" "${_mq_bg##*|}"
+        printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N" \
+            "$C_L" "$C_N" "$C_Y" "${_mq_bg%%|*}" "$C_N" "$C_D" "${_mq_bg##*|}" "$C_N"
     else
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
-        printf '  内存配额  单路 %s (GOGC=%s)\n' "${_mq_mg%%|*}" "${_mq_mg##*|}"
+        printf '  %b内存配额%b  单路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N"
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
@@ -5683,40 +5704,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBwd3pVVG0zNGdKb2UzdWN5
-dmkvVGt3IDE0CkQ4aDRMQStBSk5qOFhWeGJsL2lEU3dVUy95QnhJV1pHeVNxbzRm
-VjN6R1kKLS0tIHkyRUs2NUdkOXJ3emsyOGFIY1NxaWI5RHppK2pWU2FIZVVDWTBG
-aE5KZU0K/XSXfY3cTaFjy9UACpEcqbd+MGRvyQv/Qh/qkbfpyD+d13ygwoNyM3Cz
-sWOlINIRnYdU+zUOLx8T17hRwqKJIlSUas5jX10tyw+RHCg+HH05RoREsHClOQ+0
-HKYfiKu/v9gs/4+RminQy3L83M+Q6orgVg5eqrEJIVTDHjD8JvymJI6tXMoVyXDY
-xe00zUxqGboMe7AuLrIO43WOamBbP9PBQvidGW7FppdDaJKXV+20Q5ZY4vDPmUPn
-quLuhSmxDizqgr8pozPn0mob+GPA+uWceczQBFHpnWDkgrewt05eipPp6MjntBCw
-Puvk5y09QL23vjZVQHj0sKSZv9vyaK9RlwNIyqzqTz5P0R24g3Cy7OGsRE8I4x7A
-N/PCTqnvGryQpMxls7rRcMkME8ckyfjHsTiN+LAaMbFCwEEkTQFch8zpwvpukIOD
-t/G9gNz+HtLlMGsNMyeqCREIzN0x7gCBdXRrqYfNMqlVeGV52xnkIktJ3pxCqrsS
-v6j/aqk2uRorFJfGBXf2ELR0jrIziPv9+8Q+Lx7Ob6uvRvHdK7WEUxtRiOTZizpd
-T/6i+el0hkmLlGLCfy131nf4CRWeL/kekBlflwiYv6lOo1F57Ak92i7c9k7dBQN4
-cgmxxerZC3nzhbcFmlozbs+CmJBDaDzS5ILVI7ds/xZPw2bk8Jt9hbTnItHE7mmS
-0l9PjnaQPGHgAbQry0LnDC3J3gi12H+B1iOzULTSDNfH+hNZvKdB6jZVUQy2ndTe
-93E5cTZ5EjZJE+JVC0auay3X9UnVALTzkDHzpCrNiSkSh+5i4xohTi2ymcT/Ot6v
-FLz/7dDG801/WZw2Q/582Y0WEO5GNvvscvAN8bFDC3+QzgArw6ROx8jT5ZH9x4MC
-SyvONPscru4N7eS/TonOLRMQ4xfcRJL3AmGXZxmwAyaCG9oKzd7bxN3M+SOADyjo
-Oo9OCA3KfmfDNu44Z/bepOEvw3B7JJ5fv6j5nK/+Sx8LTiOqV479FSRbGrPBrpuR
-swCj7mm+qQ9qLi17dr0ghaHryK/GloKbgRvRxBUlHAn+76p3wK8CPPCjCew5YAmC
-tM/jc20cHpYirwc5Lk7hrz/2TdftbbpNji7DRng4nBRBWvwvYNbIAjjA1vwc2kV+
-w+9ow/AZDRbJlHwt7h3lVjW9SBFwNIxBf998npmyvOmajhXNyD6L7jFn2F1BIv+1
-FmyaRKsSY28VHb3bcyJRWhaoPkgYGyTnGbOvp7sUkFArD7qKE8ZlP7SAub+Zd0Sg
-5EXHFRJNUpi77+swgNWHmP6B+na5BHwz736lNc3hJZ/EXqG7heiPZugWE7NBKveu
-+kHTUKCKWddw5l+YGE2Yn+EtXuuG+gIs5aGMw6fWWWbf9Z9ayJIGl2o1ecaiCSLO
-J5+NwH/g99eTB2T4mOCERx+CoB2/UibaUd1bcesRUBgDehiaJ1cE2abTw2a0srjF
-MQtsPZmn6Vs+p71jgtxDZ2drcHyP74RPg5MdLw9S0SFZieFjeroPxF2qx8yqkdHY
-JKukzkc0BzIaX8gRSGcKxSmZzfuESOjN8LXk7T9j9bN2lGx0oKUsnNdGdg+IkaA3
-7/CK9KXw9FvVaDFSY/otL2EWQxjr+L6gR/GLoVc1p0kwBWeOZTtv/RH8YZ0TM7yr
-qM/XtWev2HqX6ZGMFAqgxUzPp0KPIZVAs7Pss2/kDJkbu/J1yrbN/1cIk2iMLsBb
-sgA0GTExZfWPlj+cP6giR9Ifqib28V1KMHOxUqP+r0uKPpo5fuXI5OIagwJyGiiz
-VKQIIGKFU4VZOgBRg2T+bBnqvHo5bHGjEjMipH9EiJMCGY+N7banaCUBu8bMKvoE
-J5msEGBUAQA/bACDwqw1UXoyWvSqxeInfk94y/6XMtrlnCFWTftbvbGjSBvaA5fe
-jg/ikoozMDs5xW10FQNzuCc/Cl/Q
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBacTVsZFNtbjB3S0FlbG5n
+bXlIRDlRIDE0CktKSTdaRHpkTkJxZnMra0tVYWJKOWlndHBJSFVyMEJ0Rk9oNTVm
+ZTZISXMKLS0tIG5WUWthbDhsbUNhWitNL1Nmem1CTDhtcmh5bHVRNkdOZmE4NDdt
+ZWVkNXMK5MQLlyDRW94w7ZOcPRfOqTo1UDyNu+3GYiKWir0vqA02iecKfYovwQgA
+QezeFGuGmY3+KIGrhFBk7rp+qw+JZEgdCdMibNxo4MkW51ahmbLpYdZB3vj+dRQI
+LFa9Oykhc42MnXwI+SPeQSDmwnXOKHl+KA+1KoMLOAkZzaVvNtc0y+njZWgqrcgx
+/fxBY5xF72yU/hwciNtgqhL9tibhupXs88Ts200tnt2hj0eO/aYFeXaXMYPDAWnM
+xnrzya/XfhH9DyvTL4qdX5Kc6jUOVvdFpm5P/NWM674f8GIjGGiyDoW3eR1i3X/L
+GRPnIKAyjDvERcc6jyCy4tIDCQGepXuegmCyMyk9JgMeEp9lULAY59B7jq/w0x7i
+rJeOi0Nb0Vn6WAVmukUsL700WkqKVXlA7OjNBvxIFWfFnEyNX7zOTuPSakUFjyV3
+TSAXGrrCjii1Y1QkxbAHY8RgGaApoN97SPdWD5PkvoN+lre2j6FJ52YIiSBk4Un9
+bOYDx/b0zIBpTcsTBXr8Vc2gs5vEyhu4AC4aYPELAPwGdsOaE5F2sVLcQGwgtjAP
+gCm+55RhFoxDX89p2Sf/Ax7UrhmRCt9pa6zlv1ZmmkiiTiIaSv5jHiNT1JbtOnoU
+32Y14FsOnpChKTe87rDn8pcvQoUs4b+GfuTp+B9BLyENnXoA+Hge3P0l181drfGl
+kVRCyMMsq2OsU7Gjr7Hh7Ynk9tuoLbVdTv6XRF0X6HsdEnT/SBY3Zs+oqofSrMf4
+kETltt1Antq0Nb2b08pmPdYu58GLJdkiPoxOJ+BV5hUTzt50yyi5LFIREnMKDaoz
+49s1m01uEC8wd2pJHweDvtmGwBDh9RP9qM+N/wvNDqcaEiL4Oj1xJzSrFqRlTsr9
+9sVtFAlLT64LlfSknmdRzhkLoc7wInhjGH3tYo+3MmCk3eI0zMGqXObN4PSiWReU
+XHzzu2nEblBKMYCCMuHA/iYlii4udUMC9/0heaa4ngM66qccg98tG4fOUP68m7O+
+j4VyzcxpkD3Pa6ZdeXlrPo3VgEe5jh3mVcqSAYUKPE7OS68awpbuWVAR/Mvi4sMv
+0PoISq6Tlu3TPbeKkrXxSbYbqPnqZ0iwPJft65y3h1E0jb2REkGLA2NEfh+r1Y+U
+bKjBTCiuwl6SPFWCVNwkMrs1DjMO5A+RFVegidH/XXrxX3usFD/FbU5XFss6B6f+
+So1a4Ut0ETbWdvoAEmjF/NTvQDcdUlxLTvkhFd3+sWeR95fe3+lK3PBGbaqhHZcg
+9/Rxgb8caYIs+vuBizuoZBwWI/F9kpuWa8CLtVnhY7itciAzhVfIjhIWJNGrfF4f
+gU21lFyK96RDbSmqfq3Jhc8qAhXnknsUnpT52ZYNWZR2LO9kLepmWJPXSllgzbnY
+Tsj8mWhXhV13aiHOt+uqM9JFrArz4W5ZoNLhVJFEQQFt3vpuCLM0exWhzQJKYoWM
+1pk4ld+N3UndmvVViO9Mx/jfS+dOysudhyn8HF+xOCpkgSQkVUYv33zuNpyedmu4
+tIyOXhpkCJtdm0TNZPw9+04vaLfJtUJ3TRFTiyUShHTnTNNzjDOmJRapBH0J83GT
+vnBnS0rq87wS5tRjFX5o54uaz7M4nAGKzdg0ugP2iTu6tcsYelRXPLrPFeEhFd0c
+FU08JAw8y1MVRaFHD3MUG1FG5IPKEcJft62Kt9OocxEaxfyK9aigdIh/F1LFMopW
+hNCr111+bNtfyWWOxjNhZWpdWNHmxlIGs39GVNqkKTtT5yDKYYGsNhzUK4SHn0gi
+cSG4lT0TzY44pNdsJkDikq44qQIxkBj8epY0vLed8OCukMBOz44Z+mErdkD6VtWW
+YPIhl/ZB7VmkdGVNjImOSwaG5GTaq2t497IYAyLD0eB8tZpWJjeCj7DHn9o3zEIp
+yPGP/6NUi133DfLz2B3o/3yi1vaT
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -5851,7 +5872,10 @@ show_header() {
     menu_title "SBOX 管理中心 · v${SCRIPT_VERSION}"
     printf '  %b%s%b %b/%b %s %b/%b 核心 %b%s%b %b/%b JSON %s\n' \
         "$C_W" "$(uname -m)" "$C_N" "$C_D" "$C_N" "$OS_TYPE/$INIT" "$C_D" "$C_N" "$C_W" "$(core_version)" "$C_N" "$C_D" "$C_N" "${JSON_ENGINE:-none}"
-    render_mem_bar
+    _sb_file=$(_svc_file_path "sing-box" 2>/dev/null || true)
+    _sb_gomem=""
+    [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
+    render_mem_bar "$_sb_gomem"
     printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
         "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
     menu_section "主机公网出口"
