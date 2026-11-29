@@ -2,37 +2,107 @@
 # 通用交互、系统识别与合法性校验
 # ------------------------------------------------------------------------------
 if [ -t 1 ]; then
-    C_R='\033[31m'; C_G='\033[32m'; C_Y='\033[33m'; C_B='\033[36m'; C_N='\033[0m'
+    _c256=0
+    case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
+    if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
+        _tc=$(tput colors 2>/dev/null || echo 0)
+        [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+    fi
+    if [ "$_c256" -eq 1 ]; then
+        C_G='\033[38;5;118m'
+        C_W='\033[38;5;255m'
+        C_D='\033[38;5;245m'
+        C_L='\033[38;5;240m'
+        C_Y='\033[38;5;214m'
+        C_R='\033[38;5;203m'
+        C_B='\033[38;5;118m'
+        C_N='\033[0m'
+    else
+        C_G='\033[92m'; C_W='\033[97m'; C_D='\033[37m'; C_L='\033[90m'
+        C_Y='\033[93m'; C_R='\033[91m'; C_B='\033[92m'; C_N='\033[0m'
+    fi
 else
-    C_R=''; C_G=''; C_Y=''; C_B=''; C_N=''
+    C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
 fi
 
-info() { printf "${C_G}%s${C_N}\n" "$*"; }
-warn() { printf "${C_Y}%s${C_N}\n" "$*"; }
-err()  { printf "${C_R}%s${C_N}\n" "$*" >&2; }
-line() { printf '%b%s%b\n' "$C_B" "────────────────────────────────────────────────────────" "$C_N"; }
+info() { printf "%b%s%b\n" "$C_G" "$*" "$C_N"; }
+warn() { printf "%b%s%b\n" "$C_Y" "$*" "$C_N"; }
+err()  { printf "%b%s%b\n" "$C_R" "$*" "$C_N" >&2; }
+line() { printf '%b%s%b\n' "$C_L" "──────────────────────────────────────────────────────────" "$C_N"; }
 
 menu_title() {
-    printf '\n%b┌─ %s%b\n' "$C_B" "$*" "$C_N"
-    line
+    printf '\n%b╭─ %b%s%b\n' "$C_L" "$C_G" "$*" "$C_N"
+    printf '%b╰──────────────────────────────────────────────────────────%b\n' "$C_L" "$C_N"
 }
 
 menu_section() {
-    printf '\n%b%s%b\n' "$C_Y" "$*" "$C_N"
+    printf '\n%b▸ %s%b\n' "$C_D" "$*" "$C_N"
 }
 
 menu_option() {
-    printf '  %b[%s]%b  ' "$C_B" "$1" "$C_N"
-    shift
-    printf '%s\n' "$*"
+    _mo_idx="$1"
+    _mo_title="$2"
+    _mo_sub="${3:-}"
+    if [ -n "$_mo_sub" ]; then
+        printf '  %b[%s]%b  %b%s%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
+    else
+        printf '  %b[%s]%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
+    fi
 }
 
-pause() { printf "\n%b按回车返回菜单...%b" "$C_B" "$C_N"; read -r _ || exit 0; }
+pause() { printf "\n%b按回车返回菜单...%b" "$C_D" "$C_N"; read -r _ || exit 0; }
 
 ask() {
-    printf "%b›%b %s" "$C_G" "$C_N" "$1"
+    printf "%b›%b %b%s%b" "$C_G" "$C_N" "$C_W" "$1" "$C_N"
     read -r REPLY || exit 0
     REPLY=$(printf '%s' "$REPLY" | tr -d '\r')
+}
+
+render_mem_bar() {
+    _rm_stats=$(awk '
+        /^MemTotal:/ { tot = $2 }
+        /^MemAvailable:/ { avail = $2; has_avail = 1 }
+        /^MemFree:/ { free = $2 }
+        /^Buffers:/ { buf = $2 }
+        /^Cached:/ { cache = $2 }
+        END {
+            if (tot <= 0) { print "0 0 0"; exit }
+            if (!has_avail) avail = free + buf + cache
+            used = tot - avail
+            if (used < 0) used = 0
+            tot_m = int(tot / 1024 + 0.5)
+            used_m = int(used / 1024 + 0.5)
+            pct = int(used * 100 / tot + 0.5)
+            if (pct > 100) pct = 100
+            printf "%d %d %d\n", used_m, tot_m, pct
+        }
+    ' /proc/meminfo 2>/dev/null || echo "0 0 0")
+    _rm_used=${_rm_stats%% *}
+    _rm_rest=${_rm_stats#* }
+    _rm_tot=${_rm_rest%% *}
+    _rm_pct=${_rm_rest##* }
+    [ "${_rm_tot:-0}" -gt 0 ] 2>/dev/null || return 0
+
+    _rm_fill=$(( (_rm_pct + 5) / 10 ))
+    [ "$_rm_fill" -gt 10 ] && _rm_fill=10
+    [ "$_rm_fill" -lt 0 ] && _rm_fill=0
+    _rm_empty=$((10 - _rm_fill))
+
+    _rm_fc="$C_G"
+    if [ "$_rm_pct" -ge 90 ]; then
+        _rm_fc="$C_R"
+    elif [ "$_rm_pct" -ge 80 ]; then
+        _rm_fc="$C_Y"
+    fi
+
+    _rm_b1=""; _rm_i=0
+    while [ "$_rm_i" -lt "$_rm_fill" ]; do _rm_b1="${_rm_b1}▓"; _rm_i=$((_rm_i + 1)); done
+    _rm_b2=""; _rm_i=0
+    while [ "$_rm_i" -lt "$_rm_empty" ]; do _rm_b2="${_rm_b2}░"; _rm_i=$((_rm_i + 1)); done
+
+    printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
+        "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+        "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
 }
 
 confirm() {

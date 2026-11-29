@@ -782,18 +782,28 @@ masque_show_channel_summary() {
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
+    if [ "$_mq_st1" = "运行中" ]; then
+        _mq_badge1="${C_G}● 运行中${C_N}"
+    else
+        _mq_badge1="${C_R}○ ${_mq_st1}${C_N}"
+    fi
     _mq_v4_1=${MASQUE_EXIT_CACHE_MAIN%%|*}
     _mq_r_1=${MASQUE_EXIT_CACHE_MAIN#*|}
     _mq_v6_1=${_mq_r_1%%|*}
-    printf '  %b[主路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
-        "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1" "${_mq_v4_1:-未获取}" "${_mq_v6_1:-未获取}"
+    printf '  %b[主路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
+        "$C_G" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
+        if [ "$_mq_st2" = "运行中" ]; then
+            _mq_badge2="${C_Y}◎ 热备${C_N}"
+        else
+            _mq_badge2="${C_R}○ ${_mq_st2}${C_N}"
+        fi
         _mq_v4_2=${MASQUE_EXIT_CACHE_BACKUP%%|*}
         _mq_r_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
         _mq_v6_2=${_mq_r_2%%|*}
-        printf '  %b[备路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
-            "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2" "${_mq_v4_2:-未获取}" "${_mq_v6_2:-未获取}"
+        printf '  %b[备路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
+            "$C_Y" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N"
     fi
 }
 

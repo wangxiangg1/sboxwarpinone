@@ -1110,7 +1110,7 @@ warp_install_body() {
             warp_cleanup_interfaces
             err "❌ $_warp_install_iface 尚未通过 WARP 出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
             warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
-            warn "   建议在 [10] WARP 管理菜单切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
+            warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
             return 1
         fi
         _warp_install_slot=$((_warp_install_slot + 1))

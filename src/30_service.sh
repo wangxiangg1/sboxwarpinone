@@ -35,7 +35,14 @@ calc_gomemlimit() {
     fi
 
     if [ "$_mib" -gt 0 ] && [ "$_mib" -le 192 ]; then
-        echo "54MiB"
+        command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+        if [ "${WARP_MODE:-}" = "masque" ]; then
+            echo "54MiB"
+        else
+            _half=$((_mib / 2))
+            [ "$_half" -ge 48 ] || _half=48
+            echo "${_half}MiB"
+        fi
     elif [ "$_mib" -gt 192 ] && [ "$_mib" -le 1024 ]; then
         _half=$((_mib / 2))
         [ "$_half" -ge 48 ] || _half=48
@@ -113,7 +120,7 @@ EOF
             rc-update add local default >/dev/null 2>&1
             ;;
         *)
-            warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox 选 7 启动）"
+            warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox -> [4] 服务与核心 启动）"
             ;;
     esac
 }
@@ -360,4 +367,198 @@ install_self() {
         cp -f "$_self" "$MENU_BIN" && chmod +x "$MENU_BIN"
     fi
     ln -sf "$MENU_BIN" "$SLINK_BIN" 2>/dev/null || true
+}
+
+_svc_file_path() {
+    case "$INIT" in
+        systemd) printf '/etc/systemd/system/%s.service\n' "$1" ;;
+        openrc)  printf '/etc/init.d/%s\n' "$1" ;;
+    esac
+}
+
+_svc_read_var() {
+    _sv_f="$1"
+    _sv_k="$2"
+    [ -f "$_sv_f" ] || return 0
+    case "$INIT" in
+        systemd)
+            case "$_sv_k" in
+                MemoryHigh|MemoryMax)
+                    sed -n "s/^${_sv_k}=\(.*\)/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+                    ;;
+                *)
+                    sed -n "s/^Environment=\"${_sv_k}=\([^\"]*\)\"/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+                    ;;
+            esac
+            ;;
+        openrc)
+            sed -n "s/^export ${_sv_k}=\"\([^\"]*\)\"/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+            ;;
+    esac
+}
+
+_svc_is_enabled() {
+    case "$INIT" in
+        systemd) systemctl is-enabled "${1}.service" >/dev/null 2>&1 ;;
+        openrc)  rc-update show default 2>/dev/null | grep -qw "$1" ;;
+        *)       return 0 ;;
+    esac
+}
+
+_svc_apply_one_usque() {
+    _ua_svc="$1"
+    _ua_role="$2"
+    _ua_tier="$3"
+    if [ "$_ua_role" = "backup" ]; then
+        _ua_desc="sbox WARP MASQUE backup http2 (usque)"
+        _ua_conf="$MASQUE_CONF_BACKUP"
+        _ua_port="$MASQUE_PORT_BACKUP"
+    else
+        _ua_desc="sbox WARP MASQUE primary (usque)"
+        _ua_conf="$MASQUE_CONF_MAIN"
+        _ua_port="$MASQUE_PORT_MAIN"
+    fi
+    case "$INIT" in
+        systemd)
+            _ua_exec=$(masque_exec_args_for_role "$_ua_role" "$MASQUE_ARCH" "$_ua_port")
+            masque_write_one_systemd "$_ua_svc" "$_ua_desc" "$_ua_exec" "$_ua_tier"
+            systemctl daemon-reload
+            systemctl enable "${_ua_svc}.service" >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                systemctl restart "${_ua_svc}.service" || warn "⚠️ ${_ua_svc} 重启失败，请检查状态"
+            fi
+            ;;
+        openrc)
+            _ua_gomem=$(printf '%s' "$_ua_tier" | cut -d'|' -f1)
+            _ua_gogc=$(printf '%s' "$_ua_tier" | cut -d'|' -f2)
+            _ua_sub=$(masque_openrc_subargs "$_ua_role" "$MASQUE_ARCH" "$_ua_port")
+            masque_write_one_openrc "$_ua_svc" "$_ua_desc" "$_ua_conf" "$_ua_sub" "$_ua_gomem" "$_ua_gogc"
+            rc-update add "$_ua_svc" default >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                rc-service "$_ua_svc" restart || warn "⚠️ ${_ua_svc} 重启失败，请检查状态"
+            fi
+            ;;
+    esac
+}
+
+check_and_migrate_services() {
+    case "$INIT" in
+        systemd|openrc) ;;
+        *) return 0 ;;
+    esac
+
+    _cm_diffs=""
+    _cm_need_sb=0
+    _cm_need_uq=0
+    _cm_need_ub=0
+
+    # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
+    _cm_sb_file=$(_svc_file_path "sing-box")
+    if [ -f "$_cm_sb_file" ]; then
+        _cm_exp_sb=$(calc_gomemlimit)
+        _cm_cur_sb=$(_svc_read_var "$_cm_sb_file" "GOMEMLIMIT")
+        if [ "$_cm_cur_sb" != "$_cm_exp_sb" ]; then
+            _cm_diffs="${_cm_diffs}  - sing-box GOMEMLIMIT: ${_cm_cur_sb:-未设置} -> ${_cm_exp_sb:-不限制}\n"
+            _cm_need_sb=1
+        fi
+        if ! _svc_is_enabled "sing-box"; then
+            _cm_diffs="${_cm_diffs}  - sing-box 开机自启: 未启用 -> 已启用\n"
+            _cm_need_sb=1
+        fi
+        if [ "$INIT" = "openrc" ] && { [ ! -x /etc/local.d/sing-box.start ] || ! _svc_is_enabled "local"; }; then
+            _cm_diffs="${_cm_diffs}  - sing-box local 守护自启: 缺失 -> 已补全\n"
+            _cm_need_sb=1
+        fi
+    fi
+
+    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）
+    _cm_tier_main=""
+    _cm_tier_bak=""
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_calc_mem_tier >/dev/null 2>&1; then
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                _cm_tier_main=$(masque_calc_mem_tier "dual-main")
+                _cm_tier_bak=$(masque_calc_mem_tier "dual-backup")
+            else
+                _cm_tier_main=$(masque_calc_mem_tier "single")
+            fi
+
+            _cm_uq_file=$(_svc_file_path "sbox-usque")
+            if [ -f "$_cm_uq_file" ]; then
+                _cm_exp_gm=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f1)
+                _cm_exp_gc=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f2)
+                _cm_exp_mh=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f3)
+                _cm_exp_mm=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f4)
+                _cm_cur_gm=$(_svc_read_var "$_cm_uq_file" "GOMEMLIMIT")
+                _cm_cur_gc=$(_svc_read_var "$_cm_uq_file" "GOGC")
+                [ "$_cm_cur_gm" != "$_cm_exp_gm" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque GOMEMLIMIT: ${_cm_cur_gm:-未设置} -> ${_cm_exp_gm}\n"; _cm_need_uq=1; }
+                [ "$_cm_cur_gc" != "$_cm_exp_gc" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque GOGC: ${_cm_cur_gc:-未设置} -> ${_cm_exp_gc}\n"; _cm_need_uq=1; }
+                if [ "$INIT" = "systemd" ]; then
+                    _cm_cur_mh=$(_svc_read_var "$_cm_uq_file" "MemoryHigh")
+                    _cm_cur_mm=$(_svc_read_var "$_cm_uq_file" "MemoryMax")
+                    [ "$_cm_cur_mh" != "$_cm_exp_mh" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque MemoryHigh: ${_cm_cur_mh:-未设置} -> ${_cm_exp_mh}\n"; _cm_need_uq=1; }
+                    [ "$_cm_cur_mm" != "$_cm_exp_mm" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque MemoryMax: ${_cm_cur_mm:-未设置} -> ${_cm_exp_mm}\n"; _cm_need_uq=1; }
+                fi
+                if ! _svc_is_enabled "sbox-usque"; then
+                    _cm_diffs="${_cm_diffs}  - sbox-usque 开机自启: 未启用 -> 已启用\n"
+                    _cm_need_uq=1
+                fi
+            fi
+
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                _cm_ub_file=$(_svc_file_path "sbox-usque-backup")
+                if [ -f "$_cm_ub_file" ]; then
+                    _cm_exp_gm2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f1)
+                    _cm_exp_gc2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f2)
+                    _cm_exp_mh2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f3)
+                    _cm_exp_mm2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f4)
+                    _cm_cur_gm2=$(_svc_read_var "$_cm_ub_file" "GOMEMLIMIT")
+                    _cm_cur_gc2=$(_svc_read_var "$_cm_ub_file" "GOGC")
+                    [ "$_cm_cur_gm2" != "$_cm_exp_gm2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup GOMEMLIMIT: ${_cm_cur_gm2:-未设置} -> ${_cm_exp_gm2}\n"; _cm_need_ub=1; }
+                    [ "$_cm_cur_gc2" != "$_cm_exp_gc2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup GOGC: ${_cm_cur_gc2:-未设置} -> ${_cm_exp_gc2}\n"; _cm_need_ub=1; }
+                    if [ "$INIT" = "systemd" ]; then
+                        _cm_cur_mh2=$(_svc_read_var "$_cm_ub_file" "MemoryHigh")
+                        _cm_cur_mm2=$(_svc_read_var "$_cm_ub_file" "MemoryMax")
+                        [ "$_cm_cur_mh2" != "$_cm_exp_mh2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup MemoryHigh: ${_cm_cur_mh2:-未设置} -> ${_cm_exp_mh2}\n"; _cm_need_ub=1; }
+                        [ "$_cm_cur_mm2" != "$_cm_exp_mm2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup MemoryMax: ${_cm_cur_mm2:-未设置} -> ${_cm_exp_mm2}\n"; _cm_need_ub=1; }
+                    fi
+                    if ! _svc_is_enabled "sbox-usque-backup"; then
+                        _cm_diffs="${_cm_diffs}  - sbox-usque-backup 开机自启: 未启用 -> 已启用\n"
+                        _cm_need_ub=1
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    if [ -z "$_cm_diffs" ]; then
+        info "✅ 服务模板已是最新，无需重启"
+        return 0
+    fi
+
+    warn "⚠️ 检测到旧版服务模板参数差异："
+    printf '%b' "$_cm_diffs"
+    ask "是否立即同步服务模板并重启受影响的服务？[Y/n]: "
+    case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        n|N)
+            info "ℹ️ 已跳过服务模板同步"
+            return 0
+            ;;
+    esac
+
+    if [ "$_cm_need_sb" -eq 1 ]; then
+        info "🔄 正在同步 sing-box 服务模板并重启..."
+        write_service
+        restart_and_check || true
+    fi
+    if [ "$_cm_need_uq" -eq 1 ]; then
+        info "🔄 正在同步 sbox-usque 服务模板..."
+        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main"
+    fi
+    if [ "$_cm_need_ub" -eq 1 ]; then
+        info "🔄 正在同步 sbox-usque-backup 服务模板..."
+        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+    fi
+    info "✅ 服务模板同步完成"
 }

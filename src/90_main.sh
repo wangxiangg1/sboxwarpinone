@@ -110,8 +110,8 @@ update_self() {
     _new_ver=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$_tmp" | head -n1)
     cp -f "$_tmp" /root/sbox.sh && cp -f "$_tmp" /usr/local/bin/sbox && chmod +x /root/sbox.sh /usr/local/bin/sbox
     rm -f "$_tmp"
-    info "✅ 管理脚本已更新至 v${_new_ver:-latest}，即将重新加载..."
-    exec /usr/local/bin/sbox
+    info "✅ 管理脚本已更新至 v${_new_ver:-latest}，即将重新加载并检查服务模板..."
+    exec /usr/local/bin/sbox __post_update
 }
 
 show_header() {
@@ -120,16 +120,19 @@ show_header() {
     PID=$(core_pid || true)
     if [ -n "$PID" ]; then
         MEM=$(awk '/VmRSS/{printf "%.1f MB", $2/1024}' "/proc/$PID/status" 2>/dev/null)
-        STATUS="${C_G}● 运行中${C_N} (PID: $PID, 内存: $MEM)"
+        STATUS="${C_G}● 运行中${C_N} ${C_D}(PID: ${PID}, 内存: ${MEM})${C_N}"
     else
-        STATUS="${C_R}● 未运行${C_N}"
+        STATUS="${C_R}○ 未运行${C_N}"
     fi
     menu_title "SBOX 管理中心 · v${SCRIPT_VERSION}"
-    printf '  %s / %s / 核心 %s / JSON %s\n' \
-        "$(uname -m)" "$OS_TYPE/$INIT" "$(core_version)" "${JSON_ENGINE:-none}"
-    printf '  sing-box %b  |  解析策略 %s\n' "$STATUS" "$(strategy_label "$STRATEGY")"
+    printf '  %b%s%b %b/%b %s %b/%b 核心 %b%s%b %b/%b JSON %s\n' \
+        "$C_W" "$(uname -m)" "$C_N" "$C_D" "$C_N" "$OS_TYPE/$INIT" "$C_D" "$C_N" "$C_W" "$(core_version)" "$C_N" "$C_D" "$C_N" "${JSON_ENGINE:-none}"
+    render_mem_bar
+    printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
+        "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
     menu_section "主机公网出口"
-    printf '  IPv4 %s  |  IPv6 %s\n' "${IPV4:-无}" "${IPV6:-无}"
+    printf '  %bIPv4%b %b%s%b  %b|%b  %bIPv6%b %b%s%b\n' \
+        "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
     menu_section "WARP 出口"
     warp_show_channel_summary
     menu_section "当前节点"
@@ -137,47 +140,99 @@ show_header() {
     line
 }
 
+menu_node_mgmt() {
+    while true; do
+        menu_title "节点管理"
+        menu_option 1 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
+        menu_option 2 "修改节点参数"
+        menu_option 3 "删除节点"
+        menu_option 4 "配置 WS 的 Cloudflare Origin TLS"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) menu_add_node; return 0 ;;
+            2) menu_modify_node; return 0 ;;
+            3) menu_delete_node; return 0 ;;
+            4) menu_tls_setup; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_service_core() {
+    while true; do
+        menu_title "服务与核心"
+        menu_option 1 "sing-box 服务控制与日志"
+        menu_option 2 "切换 DNS 解析策略"
+        menu_option 3 "更新 sing-box 核心"
+        menu_option 4 "检查与修复开机自启及模板体检"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) menu_service; return 0 ;;
+            2) menu_strategy; return 0 ;;
+            3) update_core; pause; return 0 ;;
+            4) repair_autostart; pause; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_network_tools() {
+    while true; do
+        menu_title "网络工具"
+        menu_option 1 "Cloudflare 测速"
+        menu_option 2 "重新探测主机 IP"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-2]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) cf_speedtest; pause; return 0 ;;
+            2) detect_ip force; warp_invalidate_exit_ip_cache; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_system_maint() {
+    while true; do
+        menu_title "系统维护"
+        menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
+        menu_option 2 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-2]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) update_self; pause; return 0 ;;
+            2) uninstall_all && exit 0; pause; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
 main_menu() {
     detect_ip
     while true; do
         show_header
         menu_title "主菜单"
-        menu_section "节点管理"
-        menu_option 1 "查看 / 导出节点链接"
-        menu_option 2 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
-        menu_option 3 "修改节点参数"
-        menu_option 4 "删除节点"
-        menu_option 5 "配置 WS 的 Cloudflare Origin TLS"
-        menu_section "基础与服务"
-        menu_option 6 "切换 DNS 解析策略"
-        menu_option 7 "sing-box 服务控制与日志"
-        menu_option 8 "更新 sing-box 核心"
-        menu_option 9 "检查 / 修复开机自启"
-        menu_section "网络与出口"
-        menu_option 10 "管理 WARP 出口（WireGuard / MASQUE 双模）"
-        menu_option 11 "Cloudflare 测速"
-        menu_option 12 "重新探测主机 IP"
-        menu_section "系统"
-        menu_option 13 "卸载 sing-box"
-        menu_option 14 "更新 sbox 管理脚本"
+        menu_option 1 "导出链接" "查看与导出全部节点链接"
+        menu_option 2 "节点管理" "新增 / 修改 / 删除 / Origin TLS"
+        menu_option 3 "WARP出口" "WireGuard / MASQUE 双模管理"
+        menu_option 4 "服务核心" "启停日志 / DNS / 更新 / 自启"
+        menu_option 5 "网络工具" "Cloudflare 测速 / 重探主机 IP"
+        menu_option 6 "系统维护" "更新 sbox 脚本 / 卸载 sing-box"
         menu_option 0 "退出"
         line
-        ask "请输入数字 [0-14]: "
+        ask "请输入数字 [0-6]: "
         case "$REPLY" in
             1) show_links_menu; pause ;;
-            2) menu_add_node ;;
-            3) menu_modify_node ;;
-            4) menu_delete_node ;;
-            5) menu_tls_setup ;;
-            6) menu_strategy ;;
-            7) menu_service ;;
-            8) update_core; pause ;;
-            9) repair_autostart; pause ;;
-            10) run_warp_setup; warp_invalidate_exit_ip_cache ;;
-            11) cf_speedtest; pause ;;
-            12) detect_ip force; warp_invalidate_exit_ip_cache ;;
-            13) uninstall_all && exit 0; pause ;;
-            14) update_self; pause ;;
+            2) menu_node_mgmt ;;
+            3) run_warp_setup; warp_invalidate_exit_ip_cache ;;
+            4) menu_service_core ;;
+            5) menu_network_tools ;;
+            6) menu_system_maint ;;
             0|q|Q) exit 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -242,7 +297,7 @@ do_install() {
                 1) add_hy2_node_flow 1 || exit 1 ;;
                 2) add_ws_node_flow 1 || exit 1 ;;
                 3) add_reality_node_flow 1 || exit 1 ;;
-                *) info "ℹ️ 已跳过节点创建，稍后可在菜单选 2 新增节点。" ;;
+                *) info "ℹ️ 已跳过节点创建，稍后可在菜单 [2] 节点管理 中新增节点。" ;;
             esac
         else
             add_hy2_node_flow 0 "443" "" "deb.debian.org" "" || exit 1
@@ -277,6 +332,11 @@ if is_installed; then
         list)  list_nodes_brief; exit 0 ;;
         speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
+        __post_update)
+            check_and_migrate_services
+            pause
+            main_menu
+            ;;
         *)     main_menu ;;
     esac
 else
