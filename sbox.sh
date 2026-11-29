@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.7"
+SCRIPT_VERSION="1.2.8"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -6068,40 +6068,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBSK1dabzVQeGRQTWVYTjBD
-dzUvMnJnIDE0CmJLTFlETUZuTkdWSEZLMFoxblB4dEZGK3dXblhUNHB0MWFGNmJt
-d2p2YkkKLS0tIDN5SjdVQzFkdnVYY0lsWHF1SVlqZGJ3NUlmMHQxT1pQaEVBRFJ2
-QytqN0EKc0MSIQ+A7jXOFix1bBk8TjLAg+1B7rQUNyFP4Lfot/lSJPoxAinpQEcn
-jDT44VBhdZh729Q6yA+Ly3CGz650hG/+ngMsdHaJzE5A3D5GoUxzJ0aoIQAGON0Z
-R5lmRIZBVITsV5PbGcquFa99vNBlIXyT8ePv2OGmPOEGVqWmcAiYb32wck/m3T08
-GL88qqLPPC54U8TjGzE0LD6x2uSQkPxIRubehwTSbnG9viLUTv//vpFKv1GCjKuK
-Igk/+ofmKVFoHMweWAs6+uHftTENumMrm57+3vucIrNDxtilfL+co7cJ+LayP5ak
-GwrbPyOoegldbmRzUmca2uud6YV9gfnpK9Ut/HcH/+8z3A0JUrm4OYE3+jl4yh+9
-s4E5wztO2GJlJMIK0AXR6X/3MwS8uEfMTc3V2ryC5AwHKkHV9D1LQ9B7GCtUb6kW
-l+UAjHN4mTEVZVHz8RuguhqTbRq1dExO7bA91BNm/vjOKiF8PE+hXqPWSWL1XwfV
-jaWcBOiKDgu3WgHGK0vwzox5zkGlQ1V8U79y4xqaV9NSPwamiNLbE/oxJZhd3b/Z
-XP+hGHnIZN6nNlkBJ/68anWM5vZJyAf01H17Ze5yCezKk9SyN76nrSNih7joSzF5
-F5McgdYAIIOnhRMSbtOaAgDtVwwUMVImXm0tSL4cRgwkT+lIamWfYbZ6AO1//WLU
-qK44VHtxsrFgi8n1GI4Y8oO57Bw9mXRtca1jkqfONzdrNxKL1HqBxFF6aY1ePeuS
-H6cx3gAm6Mw9C0IkqxAClqKY0a0pdxAicOBQmur7SMJR9vHAa0XG9mxpRtxX4Oyl
-5ydP6c6rcgGU4JxODdU6o3mfJQPhsmmcov5hHBkrk2SHPhEVvS74+4b+ZVKh2n8x
-HQpjgnIi68zf0pmaTsjycLFDvoiBMHewtrsD+41wdh2/ci29hN7grbjeUG8HL9Wp
-nJgCfjYxry4upCoucEg4wCx4S9ooSOk2VbrWA+1eOuA/zR70dsL4IQFDsMNqkpoc
-q7myT35jpPJnb442RMe/MAPqtoM57K5h5LZZgNqyVlPlQvSzsTxb+FqX5d9032xJ
-e4utkeCgFqhoCUR1uG+K2o84/Lg7A7tX+VhBs7z4xTlkFALPoOwkqN+bUlCGskpP
-IeDe5a6Kaa2b0beaflSjMuZgcFZ5XbN+x0emG5Yby75QPBJbP0JpTZCR7agFBGMJ
-yVp87PsgCQXUDQ03C5uv4Vh07BDUBtMc6RTTaNVLWpoftYWYaqiipOh/X9UL+Gfc
-181HFRO0skf/yWjMKaY1AVTaKqWKQvgip3pzQoCBKbxvFbJTxiBRz1TYapoLzaFA
-kDTWlaYKql6AL+q731QaJcVGQ5nCQGHigCTt2Bv/PJalasSleZZUBH5hqyP+Pjsx
-/sfAEhXQXhEW1SZ3qtWTR93OZkt2SYfy6re6Uns2CQ72FczoVvI2IaXQyy/z/AHc
-qUcy1sjVzJqh7RZFt6AkObM4jsNcpWI/9++RvGc5xXeYrj5H9fRmeJk8Xu/IEnUp
-I6Ay5Sl7bxmrwdWvc4t/thntFhoHHOYJ3bixTEljmohpfw30GlJjkQHOZn+q0uQz
-ztum20VfroXjL+B6jmPHYUJdW3NvFkr78qvwRtYb7OtYhmbenKVe9ZNXwTmhBFhG
-7WTXJ/kXUHtOFQ4xWF6EiQ56VXW5mQ9hKMn+MUYnbQkQUiccADrN3QwXjk7WTC63
-hS4cA+35kLJpBseUJeMuLWgbwdrJIxBLkhz/zyUyqNxob9oKxqMtxX1RKe9z45Ff
-nIzrepCG5UEg118vAs7qulVjnu4HvCpz9FRgTB/ItfCi+nmcdivxsCLEFgNYgP64
-I6bVyHA9t9H51L4nGbRQfe/cGprXOIQIQY4qQ6gpev/RIslw84scEuwhtK4h4aaO
-AWLBMjj1VpOvYDp/ZgDaXT9lh/iN
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB4NUhvRDFLUEFrKzl4VWtZ
+UnQvVXpBIDE0CmRuKzdqVS9nZmlRMXIvVEFmTVZON2hVL0FBYVdzS2Fwb0o1SDZ0
+V0JRMmsKLS0tIFJzNjBIV2NMMDlsSDlHc1pUYXVndkg2NVo0MUtQWHp1c2F3QjQy
+a0V4WmcK4KZMf2+zswtqEoB7g1pCt6N1xy+hw0PUzk30eoZIeDf3nZfPIrRXEYP7
++rPCf3e3Rii2eP0fIaQiRYbP+EK67K4SrtNPAdtFN8KvQFOrepARz5THgi72zzfM
+yURU7ZS1sT4txtiyKDZ2GO1r1AFmX49te3Zfrtmh34AGu2/BgFvLGdZuvxaz4sCE
+vXRxEypFp/74vN3HVmVZJg9YOqX3+n5fr6SMUPK8UyaxS0/e18Wog1XhALdldC/M
+eZeNidp/F9J9oUKJHdrO4uSp0ZMmwVBZYitk1xA7YFjfWhXejmPgjpHOLOvQNM0F
+0lirGy6Rv9kwccdTURi8hY8s+38Wwau31OjWIcxGHUPhtVo0sxwJa3kDRLOKISVJ
+xKqKn3OpOHyk5FS+OcYP0I8nsdAKpC7cmfLIAlmhGBhVJdhhVPSlaAtOCG39VW2t
+Awqjgi/qAsOVX4BAX/rWmtUWWEem+IiB3RY2IpCl1lBkfTmmUJTCKaq9Z26S3jFC
+6dlOtKUhXgHjj7BPczqziMqHBYr/fH8Ad9A/KRfaEMRceGNOD+aE7Maa9Zs85eNe
+4/REPSog6IcIgG7QynanJnSCKp8LwqvZzaYvV5F5GA0D3hawxCn+PwWg4yEnOgcX
+ebvg8iMb+QBU/3scALgIvm6Or3ifzJ52XHIgwLpJGabeewd+eSF5pLDBrhxT9cDI
+tD5nzoDMvOrF3jRnSMHSfXvA2IvJ5TP50OXDp4KGVpxHYHXl3e8NbK0HU3vgSLPg
+ZNd4vs5Y9K1TQvsB2MmkQ0uLJL2/Nd0Xtf+GD7rocnj94UhXe0fpOcfmJomYTFrW
+YcD21NH7Pfjs24D/pbaiKhEmLrNh39s+apt/1CDodI7rFc1KoCHUGLOQMBswZ8b4
+ceDiJhdOtALqoFlPIMgLaGZtV8XD8klh722SlW6JXMlJIeleiVsAKx0pCPkVoS4j
+w7p1dvPutsMQiASreeWrmZnOtQ6+Y0SPCMCiW+BmN3e4d6FUFOApcM6d6WEfM+DE
+wAXqFaLVgnQihNcuOujdqoIwccKvPYeUsdDdPipdf8lYnGUegxXlZI030VpyGYBa
+BXjSn9pO3gB2DV5TstnFljRqUEMzePaneXKXo1vcceH+oSiIc/fH3rcXj6EONmEq
+JX+TbwTp60CXxIwKen8fHHYhtSSMVwYVqlT8rqPEeBYaS0Lj8JRa77KiWVbPc6wA
+Jp1F4a9ep0cDVtFj9eXE9Wfko0OQanhWaTZgUjh0n6izt1WjKG/XvOuJg4yBL6uN
+l20Hm5jI08WGziPfW2HzqB2l92S9z3lZ6gy+BzV22nDzaT7d+5hqGHTAWwEr+r+Y
+1nQ3XLGe+eVdgM1+nSowW2lEdqgIin09yYkdXrl07Ql+BG00N13qCfHQYzqqF8fq
+8UmGDtfPOK4mnwxr76ttJITLODbeXHjrjcSqv3RaC5iUn1Wx8R8/SFzH7/lviegB
+jHbhO1vWsIgxn1/dwEMWiLZpZTAhmb+H/8t9KDrHKcP+Svsr7ohzvG/MB7vMhssD
+qsK+QXp4SCl3j2UP9pL8CJSaGnZHktXOhUTEJpLrcGN/uErdfQzQZuSCEuW4uWRJ
+gbuWFRVchFemrTcu3jCyEVVu3S+SdrXpTfAOc7aw0mQvnfwRxTKqj5zcxb68PjPn
+y6dwPTE7/lK9hCoRg251Ci19gETm0p3tjTvVRvMArwLUQwedtQS9H2N+SQHQRmIq
+JcvSbnsguK+mVVarNqa6S6ysV8wmOs2zjIZabuvo2f6kMdKsEPC5Un9XMjooI0kU
+493QjOb3ZgHhdf2UwZOyU9TrC5MHdD064muD0dGiNNUs4SimZ0AWUXtwm3VtSW0W
+t0fNoPOG3rHm9f8xI1PIQZ+br7fD+CyBppWS2bSn9n5DYqe8nl2xOV/iw2bm4oqN
++Dn2qpk8ztije2BGe5RCyERNCv80
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -6340,21 +6340,36 @@ menu_system_maint() {
     while true; do
         menu_title "系统维护"
         menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
-        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 2 "同步模板" "检查并同步服务模板与日志轮转"
+        menu_option 3 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 4 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-3]: "
+        ask "请选择 [0-4]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
             1) update_self; pause; return 0 ;;
-            2) menu_ui_theme; return 0 ;;
-            3) uninstall_all && exit 0; pause; return 0 ;;
+            2) check_and_migrate_services; printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true; pause; return 0 ;;
+            3) menu_ui_theme; return 0 ;;
+            4) uninstall_all && exit 0; pause; return 0 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
     done
 }
 
+_auto_migrate_on_upgrade() {
+    [ -t 0 ] || return 0
+    [ -d "$CONF_DIR" ] || return 0
+    _mig_file="${CONF_DIR}/.migrated_ver"
+    _mig_cur=""
+    [ -f "$_mig_file" ] && _mig_cur=$(tr -d ' \t\r\n' < "$_mig_file" 2>/dev/null || true)
+    if [ "$_mig_cur" != "$SCRIPT_VERSION" ]; then
+        check_and_migrate_services
+        printf '%s\n' "$SCRIPT_VERSION" > "$_mig_file" 2>/dev/null || true
+    fi
+}
+
 main_menu() {
+    _auto_migrate_on_upgrade
     detect_ip
     while true; do
         show_header
@@ -6449,6 +6464,7 @@ do_install() {
     echo "=== [5/6] 配置守护进程与开机自启 ($INIT) ==="
     write_service
     install_self
+    printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
     restart_and_check
 
     echo "=== [6/6] sing-box 安装完成 ==="
@@ -6476,6 +6492,7 @@ if is_installed; then
         warp)  shift; warp_command "$@"; exit $? ;;
         __post_update)
             check_and_migrate_services
+            printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
             pause
             main_menu
             ;;
