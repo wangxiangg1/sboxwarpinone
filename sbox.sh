@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.6"
+SCRIPT_VERSION="1.2.7"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -1324,6 +1324,7 @@ rc-service sing-box status >/dev/null 2>&1 || rc-service sing-box restart
 EOF
             chmod +x /etc/local.d/sing-box.start
             rc-update add local default >/dev/null 2>&1
+            _openrc_install_logrotate
             ;;
         *)
             warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox -> [4] 服务与核心 启动）"
@@ -1575,6 +1576,38 @@ install_self() {
     ln -sf "$MENU_BIN" "$SLINK_BIN" 2>/dev/null || true
 }
 
+_openrc_logrotate_ver() {
+    printf '1\n'
+}
+
+_openrc_install_logrotate() {
+    mkdir -p /etc/periodic/hourly
+    _lr_ver=$(_openrc_logrotate_ver)
+    cat > /etc/periodic/hourly/sbox-logrotate <<EOF
+#!/bin/sh
+# SBOX_LOGROTATE_VER=${_lr_ver}
+for _f in /var/log/sing-box.log /var/log/sbox-warp.log; do
+    [ -f "\$_f" ] || continue
+    _sz=\$(wc -c < "\$_f" 2>/dev/null || echo 0)
+    case "\$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+    if [ "\$_sz" -gt 5242880 ]; then
+        _tmp="\${_f}.rot.\$\$"
+        if tail -n 500 "\$_f" > "\$_tmp" 2>/dev/null; then
+            cat "\$_tmp" > "\$_f" 2>/dev/null || true
+        fi
+        rm -f "\$_tmp"
+    fi
+done
+EOF
+    chmod +x /etc/periodic/hourly/sbox-logrotate
+    if command -v rc-service >/dev/null 2>&1; then
+        rc-update show default 2>/dev/null | grep -qw crond || rc-update add crond default >/dev/null 2>&1 || true
+        if ! rc-service crond status >/dev/null 2>&1; then
+            rc-service crond start >/dev/null 2>&1 || warn "⚠️ OpenRC crond 未运行且自动拉起失败，请手动执行 rc-service crond start 以启用每小时日志轮转"
+        fi
+    fi
+}
+
 _svc_file_path() {
     case "$INIT" in
         systemd) printf '/etc/systemd/system/%s.service\n' "$1" ;;
@@ -1655,8 +1688,12 @@ check_and_migrate_services() {
 
     _cm_diffs=""
     _cm_need_sb=0
+    _cm_need_sb_restart=0
     _cm_need_uq=0
     _cm_need_ub=0
+    _cm_need_wd=0
+    _cm_need_lr=0
+    _cm_need_ut=0
 
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
@@ -1674,6 +1711,20 @@ check_and_migrate_services() {
         if [ "$INIT" = "openrc" ] && { [ ! -x /etc/local.d/sing-box.start ] || ! _svc_is_enabled "local"; }; then
             _cm_diffs="${_cm_diffs}  - sing-box local 守护自启: 缺失 -> 已补全\n"
             _cm_need_sb=1
+        fi
+    fi
+
+    # 1b. OpenRC 每小时日志轮转任务检查
+    if [ "$INIT" = "openrc" ]; then
+        _cm_lr_exp=$(_openrc_logrotate_ver)
+        _cm_lr_cur=""
+        [ -f /etc/periodic/hourly/sbox-logrotate ] && _cm_lr_cur=$(sed -n 's/^# SBOX_LOGROTATE_VER=//p' /etc/periodic/hourly/sbox-logrotate 2>/dev/null | head -n1 | tr -d ' \r\n')
+        if [ ! -x /etc/periodic/hourly/sbox-logrotate ] || [ "$_cm_lr_cur" != "$_cm_lr_exp" ]; then
+            _cm_diffs="${_cm_diffs}  - OpenRC 每小时日志轮转: 缺失或旧版 -> 已部署\n"
+            _cm_need_lr=1
+        elif ! rc-update show default 2>/dev/null | grep -qw crond || ! rc-service crond status >/dev/null 2>&1; then
+            _cm_diffs="${_cm_diffs}  - OpenRC crond 定时服务: 未启用或未运行 -> 已启用并拉起\n"
+            _cm_need_lr=1
         fi
     fi
 
@@ -1735,6 +1786,25 @@ check_and_migrate_services() {
                     fi
                 fi
             fi
+
+            # 2b. 检查 MASQUE Watchdog 脚本与服务模板
+            _cm_wd_file=$(_svc_file_path "$MASQUE_WATCHDOG_SVC")
+            _cm_wd_cur_ver=""
+            [ -f "$MASQUE_WATCHDOG_BIN" ] && _cm_wd_cur_ver=$(sed -n 's/^# SBOX_WATCHDOG_VER=//p' "$MASQUE_WATCHDOG_BIN" 2>/dev/null | head -n1 | tr -d ' \r\n')
+            if [ ! -x "$MASQUE_WATCHDOG_BIN" ] || [ "$_cm_wd_cur_ver" != "$MASQUE_WATCHDOG_VER" ] || [ ! -f "$_cm_wd_file" ] || ! _svc_is_enabled "$MASQUE_WATCHDOG_SVC"; then
+                _cm_diffs="${_cm_diffs}  - ${MASQUE_WATCHDOG_SVC} 防假死守护: 缺失或旧版 -> 已部署并启用\n"
+                _cm_need_wd=1
+            fi
+
+            # 2c. 检查 MASQUE dual 模式 config.json 中旧 urltest 参数 (interval=2m / tolerance=80)
+            if [ "$MASQUE_ARCH" = "dual" ] && [ -f "$CONF_FILE" ]; then
+                _cm_ut_iv=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .interval // empty' "$CONF_FILE" 2>/dev/null || true)
+                _cm_ut_tol=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .tolerance // empty' "$CONF_FILE" 2>/dev/null || true)
+                if [ "$_cm_ut_iv" = "2m" ] || [ "$_cm_ut_tol" = "80" ]; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE dual urltest: interval=${_cm_ut_iv:-未知}, tolerance=${_cm_ut_tol:-未知} -> 1m, 10\n"
+                    _cm_need_ut=1
+                fi
+            fi
         fi
     fi
 
@@ -1754,8 +1824,28 @@ check_and_migrate_services() {
     esac
 
     if [ "$_cm_need_sb" -eq 1 ]; then
-        info "🔄 正在同步 sing-box 服务模板并重启..."
+        info "🔄 正在同步 sing-box 服务模板..."
         write_service
+        _cm_need_sb_restart=1
+    fi
+    if [ "$_cm_need_lr" -eq 1 ]; then
+        info "🔄 正在部署 OpenRC 每小时日志轮转..."
+        _openrc_install_logrotate
+    fi
+    if [ "$_cm_need_ut" -eq 1 ]; then
+        info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
+        _cm_ut_tmp="${CONF_DIR}/config.ut.mig.$$"
+        if jq '(.outbounds[] | select(.tag == "sbox-warp-auto")) |= (.interval = "1m" | .tolerance = 10)' "$CONF_FILE" > "$_cm_ut_tmp" 2>/dev/null \
+            && "$CORE_BIN" check -c "$_cm_ut_tmp" >/dev/null 2>&1; then
+            mv -f "$_cm_ut_tmp" "$CONF_FILE"
+            chmod 600 "$CONF_FILE" 2>/dev/null || true
+            _cm_need_sb_restart=1
+        else
+            rm -f "$_cm_ut_tmp"
+            warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+        fi
+    fi
+    if [ "$_cm_need_sb_restart" -eq 1 ]; then
         restart_and_check || true
     fi
     if [ "$_cm_need_uq" -eq 1 ]; then
@@ -1765,6 +1855,23 @@ check_and_migrate_services() {
     if [ "$_cm_need_ub" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque-backup 服务模板..."
         _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+    fi
+    if [ "$_cm_need_wd" -eq 1 ]; then
+        info "🔄 正在同步 ${MASQUE_WATCHDOG_SVC} 防假死守护..."
+        masque_write_watchdog_script || true
+        masque_write_watchdog_service
+        if [ "$INIT" = "systemd" ]; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+            fi
+        elif [ "$INIT" = "openrc" ]; then
+            rc-update add "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || true
+            fi
+        fi
     fi
     info "✅ 服务模板同步完成"
 }
@@ -3359,6 +3466,38 @@ warp_query_active_lane() {
     esac
 }
 
+warp_clash_api_get() {
+    [ -f "$CONF_FILE" ] || return 1
+    _wc_path="$1"
+    _wc_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_wc_ctrl" ] || return 1
+    case "$_wc_ctrl" in
+        :*) _wc_ctrl="127.0.0.1${_wc_ctrl}" ;;
+        0.0.0.0:*) _wc_ctrl="127.0.0.1:${_wc_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _wc_ctrl="127.0.0.1:${_wc_ctrl#\[::\]:}" ;;
+    esac
+    _wc_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    if [ -n "$_wc_secret" ]; then
+        curl -fsS --connect-timeout 1 --max-time 1 \
+            -H "Authorization: Bearer ${_wc_secret}" \
+            "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
+    else
+        curl -fsS --connect-timeout 1 --max-time 1 \
+            "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
+    fi
+}
+
+warp_query_outbound_delay() {
+    _wd_resp=$(warp_clash_api_get "/proxies/${1}") || return 1
+    [ -n "$_wd_resp" ] || return 1
+    _wd_ms=$(printf '%s' "$_wd_resp" | jq -r '[.history[]?.delay // empty] | map(select(type == "number" and . > 0)) | last // empty' 2>/dev/null || true)
+    case "$_wd_ms" in
+        ''|*[!0-9]*) return 0 ;;
+        0) return 0 ;;
+        *) printf '%s\n' "$_wd_ms" ;;
+    esac
+}
+
 warp_show_channel_summary() {
     if command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env
@@ -4628,6 +4767,9 @@ warp_command() {
 
 WARP_MODE_ENV="${WARP_DIR}/mode.env"
 MASQUE_BIN="/usr/local/bin/usque"
+MASQUE_WATCHDOG_BIN="/usr/local/bin/sbox-usque-watchdog"
+MASQUE_WATCHDOG_SVC="sbox-usque-watchdog"
+MASQUE_WATCHDOG_VER="1"
 MASQUE_CONF_MAIN="${WARP_DIR}/masque-primary.json"
 MASQUE_CONF_BACKUP="${WARP_DIR}/masque-backup.json"
 MASQUE_BASE_PORT="40000"
@@ -5029,6 +5171,189 @@ masque_openrc_subargs() {
     esac
 }
 
+masque_write_watchdog_script() {
+    cat > "$MASQUE_WATCHDOG_BIN" <<EOF
+#!/bin/sh
+# SBOX_WATCHDOG_VER=${MASQUE_WATCHDOG_VER}
+# sbox WARP MASQUE 轻量防假死守护（仅做进程自愈，不触碰 sing-box 路由与账号注册）
+
+MODE_ENV="${WARP_MODE_ENV}"
+PAUSE_FLAG="${WARP_PAUSE_FLAG}"
+EOF
+    cat >> "$MASQUE_WATCHDOG_BIN" <<'EOF'
+TRACE_URL="https://www.cloudflare.com/cdn-cgi/trace"
+
+WARP_MODE="wg"
+MASQUE_ARCH="dual"
+MASQUE_PORT_MAIN="40000"
+MASQUE_PORT_BACKUP="40001"
+if [ -f "$MODE_ENV" ]; then
+    . "$MODE_ENV" 2>/dev/null || true
+fi
+case "$MASQUE_PORT_MAIN" in ''|*[!0-9]*) MASQUE_PORT_MAIN="40000" ;; esac
+case "$MASQUE_PORT_BACKUP" in ''|*[!0-9]*) MASQUE_PORT_BACKUP="40001" ;; esac
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    WD_INIT="systemd"
+elif command -v rc-service >/dev/null 2>&1; then
+    WD_INIT="openrc"
+else
+    exit 0
+fi
+
+_probe_socks() {
+    curl -fsS --socks5-hostname "127.0.0.1:${1}" --connect-timeout 3 --max-time 6 -o /dev/null "$TRACE_URL" >/dev/null 2>&1
+}
+
+_probe_direct() {
+    curl -fsS --noproxy '*' --connect-timeout 3 --max-time 5 -o /dev/null "$TRACE_URL" >/dev/null 2>&1
+}
+
+_restart_svc() {
+    case "$WD_INIT" in
+        systemd) systemctl restart "${1}.service" >/dev/null 2>&1 || true ;;
+        openrc)  rc-service "$1" restart >/dev/null 2>&1 || true ;;
+    esac
+}
+
+_next_cooldown() {
+    case "$1" in
+        0)    echo 300 ;;
+        300)  echo 900 ;;
+        *)    echo 1800 ;;
+    esac
+}
+
+main_fail=0
+main_cd=0
+main_next_ts=0
+bak_cd=0
+bak_next_ts=0
+tick=0
+
+sleep 15
+
+while true; do
+    if [ "$WARP_MODE" != "masque" ] || [ -f "$PAUSE_FLAG" ]; then
+        sleep 60
+        continue
+    fi
+
+    now=$(date +%s 2>/dev/null || echo 0)
+
+    # 1. 主路每 60s 巡检一次
+    if _probe_socks "$MASQUE_PORT_MAIN"; then
+        main_fail=0
+        main_cd=0
+        main_next_ts=0
+    else
+        main_fail=$((main_fail + 1))
+        if [ "$main_fail" -ge 3 ] && [ "$now" -ge "$main_next_ts" ]; then
+            net_ok=0
+            if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+                net_ok=1
+            elif _probe_direct; then
+                net_ok=1
+            fi
+            if [ "$net_ok" -eq 1 ]; then
+                _restart_svc "sbox-usque"
+                main_cd=$(_next_cooldown "$main_cd")
+                main_next_ts=$((now + main_cd))
+            fi
+        fi
+    fi
+
+    # 2. 备路每 10 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
+    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 10)) -eq 0 ]; then
+        if _probe_socks "$MASQUE_PORT_BACKUP"; then
+            bak_cd=0
+            bak_next_ts=0
+        else
+            # 单次失败不直接重启也不等下一轮 10 分钟：原地间隔 5s 补探 2 次确认
+            sleep 5
+            if _probe_socks "$MASQUE_PORT_BACKUP"; then
+                bak_cd=0
+                bak_next_ts=0
+            else
+                sleep 5
+                if _probe_socks "$MASQUE_PORT_BACKUP"; then
+                    bak_cd=0
+                    bak_next_ts=0
+                elif [ "$now" -ge "$bak_next_ts" ]; then
+                    net_ok=0
+                    if _probe_socks "$MASQUE_PORT_MAIN" || _probe_direct; then
+                        net_ok=1
+                    fi
+                    if [ "$net_ok" -eq 1 ]; then
+                        _restart_svc "sbox-usque-backup"
+                        bak_cd=$(_next_cooldown "$bak_cd")
+                        bak_next_ts=$((now + bak_cd))
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    tick=$((tick + 1))
+    [ "$tick" -ge 1000000 ] && tick=0
+    sleep 60
+done
+EOF
+    chmod +x "$MASQUE_WATCHDOG_BIN"
+}
+
+masque_write_watchdog_service() {
+    _wd_after="sbox-usque.service"
+    [ "$MASQUE_ARCH" = "dual" ] && _wd_after="sbox-usque.service sbox-usque-backup.service"
+    case "$INIT" in
+        systemd)
+            cat > "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service" <<EOF
+[Unit]
+Description=sbox WARP MASQUE anti-hang watchdog
+After=network-online.target ${_wd_after}
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=${MASQUE_WATCHDOG_BIN}
+Restart=always
+RestartSec=5
+TasksMax=32
+Nice=5
+OOMScoreAdjust=300
+MemoryHigh=12M
+MemoryMax=24M
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
+EOF
+            ;;
+        openrc)
+            cat > "/etc/init.d/${MASQUE_WATCHDOG_SVC}" <<EOF
+#!/sbin/openrc-run
+name="${MASQUE_WATCHDOG_SVC}"
+description="sbox WARP MASQUE anti-hang watchdog"
+command="${MASQUE_WATCHDOG_BIN}"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+pidfile="/run/${MASQUE_WATCHDOG_SVC}.pid"
+output_log="/dev/null"
+error_log="/dev/null"
+
+depend() {
+    need net
+    after sbox-usque
+}
+EOF
+            chmod +x "/etc/init.d/${MASQUE_WATCHDOG_SVC}"
+            ;;
+    esac
+}
+
 masque_install_services() {
     warp_load_mode_env
     if [ "$MASQUE_ARCH" = "dual" ]; then
@@ -5043,6 +5368,8 @@ masque_install_services() {
     _mq_exec_bak=""
     [ "$MASQUE_ARCH" = "dual" ] && _mq_exec_bak=$(masque_exec_args_for_role "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
 
+    masque_write_watchdog_script || return 1
+
     case "$INIT" in
         systemd)
             masque_write_one_systemd "sbox-usque" "sbox WARP MASQUE primary (usque)" "$_mq_exec_main" "$_mq_tier_main"
@@ -5056,6 +5383,7 @@ masque_install_services() {
                 fi
                 _mq_wants="sbox-usque.service"
             fi
+            masque_write_watchdog_service
             mkdir -p /etc/systemd/system/sing-box.service.d || return 1
             cat > /etc/systemd/system/sing-box.service.d/10-sbox-warp.conf <<EOF
 [Unit]
@@ -5065,6 +5393,7 @@ EOF
             systemctl daemon-reload
             systemctl enable sbox-usque.service >/dev/null 2>&1 || return 1
             [ "$MASQUE_ARCH" = "dual" ] && { systemctl enable sbox-usque-backup.service >/dev/null 2>&1 || return 1; }
+            systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             return 0
             ;;
         openrc)
@@ -5086,6 +5415,8 @@ EOF
                     rm -f /etc/init.d/sbox-usque-backup
                 fi
             fi
+            masque_write_watchdog_service
+            rc-update add "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
             return 0
             ;;
         *)
@@ -5105,7 +5436,10 @@ masque_service_action() {
                 if [ "$MASQUE_ARCH" = "dual" ]; then
                     systemctl "$_mq_act" sbox-usque-backup.service || return 1
                 fi
+                [ -f "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service" ] && \
+                    systemctl "$_mq_act" "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             else
+                systemctl "$_mq_act" "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
                 systemctl "$_mq_act" sbox-usque.service >/dev/null 2>&1 || true
                 systemctl "$_mq_act" sbox-usque-backup.service >/dev/null 2>&1 || true
             fi
@@ -5116,7 +5450,10 @@ masque_service_action() {
                 if [ "$MASQUE_ARCH" = "dual" ]; then
                     rc-service sbox-usque-backup "$_mq_act" || return 1
                 fi
+                [ -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}" ] && \
+                    rc-service "$MASQUE_WATCHDOG_SVC" "$_mq_act" >/dev/null 2>&1 || true
             else
+                [ -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}" ] && rc-service "$MASQUE_WATCHDOG_SVC" "$_mq_act" >/dev/null 2>&1 || true
                 rc-service sbox-usque "$_mq_act" >/dev/null 2>&1 || true
                 [ -f /etc/init.d/sbox-usque-backup ] && rc-service sbox-usque-backup "$_mq_act" >/dev/null 2>&1 || true
             fi
@@ -5128,10 +5465,12 @@ masque_service_action() {
 masque_stop_services() {
     case "$INIT" in
         systemd)
+            systemctl stop "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             systemctl stop sbox-usque.service >/dev/null 2>&1 || true
             systemctl stop sbox-usque-backup.service >/dev/null 2>&1 || true
             ;;
         openrc)
+            [ -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}" ] && rc-service "$MASQUE_WATCHDOG_SVC" stop >/dev/null 2>&1 || true
             [ -f /etc/init.d/sbox-usque ] && rc-service sbox-usque stop >/dev/null 2>&1 || true
             [ -f /etc/init.d/sbox-usque-backup ] && rc-service sbox-usque-backup stop >/dev/null 2>&1 || true
             ;;
@@ -5142,6 +5481,10 @@ masque_remove_services() {
     masque_stop_services
     case "$INIT" in
         systemd)
+            if [ -f "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service" ]; then
+                systemctl disable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+                rm -f "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service"
+            fi
             if [ -f /etc/systemd/system/sbox-usque.service ]; then
                 systemctl disable sbox-usque.service >/dev/null 2>&1 || true
                 rm -f /etc/systemd/system/sbox-usque.service
@@ -5155,6 +5498,10 @@ masque_remove_services() {
             systemctl daemon-reload >/dev/null 2>&1 || true
             ;;
         openrc)
+            if [ -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}" ]; then
+                rc-update del "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
+                rm -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}"
+            fi
             if [ -f /etc/init.d/sbox-usque ]; then
                 rc-update del sbox-usque default >/dev/null 2>&1 || true
                 rm -f /etc/init.d/sbox-usque
@@ -5165,6 +5512,7 @@ masque_remove_services() {
             fi
             ;;
     esac
+    rm -f "$MASQUE_WATCHDOG_BIN"
 }
 
 masque_service_state() {
@@ -5232,8 +5580,8 @@ masque_build_singbox_config() {
                     tag: "sbox-warp-auto",
                     outbounds: ["sbox-warp-1", "sbox-warp-2"],
                     url: "https://www.cloudflare.com/cdn-cgi/trace",
-                    interval: "2m",
-                    tolerance: 80,
+                    interval: "1m",
+                    tolerance: 10,
                     idle_timeout: "15m"
                 }
             ]
@@ -5417,6 +5765,18 @@ masque_show_channel_summary() {
             "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N"
     fi
 
+    _mq_delay1=""
+    _mq_delay2=""
+    _mq_api_ok=0
+    if command -v warp_query_outbound_delay >/dev/null 2>&1; then
+        if _mq_delay1=$(warp_query_outbound_delay "sbox-warp-1" 2>/dev/null); then
+            _mq_api_ok=1
+        fi
+        if [ "$_mq_api_ok" -eq 1 ] && [ "$MASQUE_ARCH" = "dual" ]; then
+            _mq_delay2=$(warp_query_outbound_delay "sbox-warp-2" 2>/dev/null || true)
+        fi
+    fi
+
     _mq_st1=$(masque_service_state "sbox-usque")
     if [ "$_mq_st1" = "运行中" ]; then
         _mq_badge1="${C_G}● 运行中${C_N}"
@@ -5426,8 +5786,10 @@ masque_show_channel_summary() {
     _mq_v4_1=${MASQUE_EXIT_CACHE_MAIN%%|*}
     _mq_r_1=${MASQUE_EXIT_CACHE_MAIN#*|}
     _mq_v6_1=${_mq_r_1%%|*}
-    printf '  %b[主路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
-        "$C_G" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N"
+    _mq_lat1=""
+    [ -n "$_mq_delay1" ] && _mq_lat1=" ${C_D}(${_mq_delay1}ms)${C_N}"
+    printf '  %b[主路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
+        "$C_G" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N" "$_mq_lat1"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
         if [ "$_mq_st2" = "运行中" ]; then
@@ -5438,8 +5800,10 @@ masque_show_channel_summary() {
         _mq_v4_2=${MASQUE_EXIT_CACHE_BACKUP%%|*}
         _mq_r_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
         _mq_v6_2=${_mq_r_2%%|*}
-        printf '  %b[备路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
-            "$C_Y" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N"
+        _mq_lat2=""
+        [ -n "$_mq_delay2" ] && _mq_lat2=" ${C_D}(${_mq_delay2}ms)${C_N}"
+        printf '  %b[备路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
+            "$C_Y" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N" "$_mq_lat2"
     fi
 }
 
@@ -5704,40 +6068,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBacTVsZFNtbjB3S0FlbG5n
-bXlIRDlRIDE0CktKSTdaRHpkTkJxZnMra0tVYWJKOWlndHBJSFVyMEJ0Rk9oNTVm
-ZTZISXMKLS0tIG5WUWthbDhsbUNhWitNL1Nmem1CTDhtcmh5bHVRNkdOZmE4NDdt
-ZWVkNXMK5MQLlyDRW94w7ZOcPRfOqTo1UDyNu+3GYiKWir0vqA02iecKfYovwQgA
-QezeFGuGmY3+KIGrhFBk7rp+qw+JZEgdCdMibNxo4MkW51ahmbLpYdZB3vj+dRQI
-LFa9Oykhc42MnXwI+SPeQSDmwnXOKHl+KA+1KoMLOAkZzaVvNtc0y+njZWgqrcgx
-/fxBY5xF72yU/hwciNtgqhL9tibhupXs88Ts200tnt2hj0eO/aYFeXaXMYPDAWnM
-xnrzya/XfhH9DyvTL4qdX5Kc6jUOVvdFpm5P/NWM674f8GIjGGiyDoW3eR1i3X/L
-GRPnIKAyjDvERcc6jyCy4tIDCQGepXuegmCyMyk9JgMeEp9lULAY59B7jq/w0x7i
-rJeOi0Nb0Vn6WAVmukUsL700WkqKVXlA7OjNBvxIFWfFnEyNX7zOTuPSakUFjyV3
-TSAXGrrCjii1Y1QkxbAHY8RgGaApoN97SPdWD5PkvoN+lre2j6FJ52YIiSBk4Un9
-bOYDx/b0zIBpTcsTBXr8Vc2gs5vEyhu4AC4aYPELAPwGdsOaE5F2sVLcQGwgtjAP
-gCm+55RhFoxDX89p2Sf/Ax7UrhmRCt9pa6zlv1ZmmkiiTiIaSv5jHiNT1JbtOnoU
-32Y14FsOnpChKTe87rDn8pcvQoUs4b+GfuTp+B9BLyENnXoA+Hge3P0l181drfGl
-kVRCyMMsq2OsU7Gjr7Hh7Ynk9tuoLbVdTv6XRF0X6HsdEnT/SBY3Zs+oqofSrMf4
-kETltt1Antq0Nb2b08pmPdYu58GLJdkiPoxOJ+BV5hUTzt50yyi5LFIREnMKDaoz
-49s1m01uEC8wd2pJHweDvtmGwBDh9RP9qM+N/wvNDqcaEiL4Oj1xJzSrFqRlTsr9
-9sVtFAlLT64LlfSknmdRzhkLoc7wInhjGH3tYo+3MmCk3eI0zMGqXObN4PSiWReU
-XHzzu2nEblBKMYCCMuHA/iYlii4udUMC9/0heaa4ngM66qccg98tG4fOUP68m7O+
-j4VyzcxpkD3Pa6ZdeXlrPo3VgEe5jh3mVcqSAYUKPE7OS68awpbuWVAR/Mvi4sMv
-0PoISq6Tlu3TPbeKkrXxSbYbqPnqZ0iwPJft65y3h1E0jb2REkGLA2NEfh+r1Y+U
-bKjBTCiuwl6SPFWCVNwkMrs1DjMO5A+RFVegidH/XXrxX3usFD/FbU5XFss6B6f+
-So1a4Ut0ETbWdvoAEmjF/NTvQDcdUlxLTvkhFd3+sWeR95fe3+lK3PBGbaqhHZcg
-9/Rxgb8caYIs+vuBizuoZBwWI/F9kpuWa8CLtVnhY7itciAzhVfIjhIWJNGrfF4f
-gU21lFyK96RDbSmqfq3Jhc8qAhXnknsUnpT52ZYNWZR2LO9kLepmWJPXSllgzbnY
-Tsj8mWhXhV13aiHOt+uqM9JFrArz4W5ZoNLhVJFEQQFt3vpuCLM0exWhzQJKYoWM
-1pk4ld+N3UndmvVViO9Mx/jfS+dOysudhyn8HF+xOCpkgSQkVUYv33zuNpyedmu4
-tIyOXhpkCJtdm0TNZPw9+04vaLfJtUJ3TRFTiyUShHTnTNNzjDOmJRapBH0J83GT
-vnBnS0rq87wS5tRjFX5o54uaz7M4nAGKzdg0ugP2iTu6tcsYelRXPLrPFeEhFd0c
-FU08JAw8y1MVRaFHD3MUG1FG5IPKEcJft62Kt9OocxEaxfyK9aigdIh/F1LFMopW
-hNCr111+bNtfyWWOxjNhZWpdWNHmxlIGs39GVNqkKTtT5yDKYYGsNhzUK4SHn0gi
-cSG4lT0TzY44pNdsJkDikq44qQIxkBj8epY0vLed8OCukMBOz44Z+mErdkD6VtWW
-YPIhl/ZB7VmkdGVNjImOSwaG5GTaq2t497IYAyLD0eB8tZpWJjeCj7DHn9o3zEIp
-yPGP/6NUi133DfLz2B3o/3yi1vaT
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBSK1dabzVQeGRQTWVYTjBD
+dzUvMnJnIDE0CmJLTFlETUZuTkdWSEZLMFoxblB4dEZGK3dXblhUNHB0MWFGNmJt
+d2p2YkkKLS0tIDN5SjdVQzFkdnVYY0lsWHF1SVlqZGJ3NUlmMHQxT1pQaEVBRFJ2
+QytqN0EKc0MSIQ+A7jXOFix1bBk8TjLAg+1B7rQUNyFP4Lfot/lSJPoxAinpQEcn
+jDT44VBhdZh729Q6yA+Ly3CGz650hG/+ngMsdHaJzE5A3D5GoUxzJ0aoIQAGON0Z
+R5lmRIZBVITsV5PbGcquFa99vNBlIXyT8ePv2OGmPOEGVqWmcAiYb32wck/m3T08
+GL88qqLPPC54U8TjGzE0LD6x2uSQkPxIRubehwTSbnG9viLUTv//vpFKv1GCjKuK
+Igk/+ofmKVFoHMweWAs6+uHftTENumMrm57+3vucIrNDxtilfL+co7cJ+LayP5ak
+GwrbPyOoegldbmRzUmca2uud6YV9gfnpK9Ut/HcH/+8z3A0JUrm4OYE3+jl4yh+9
+s4E5wztO2GJlJMIK0AXR6X/3MwS8uEfMTc3V2ryC5AwHKkHV9D1LQ9B7GCtUb6kW
+l+UAjHN4mTEVZVHz8RuguhqTbRq1dExO7bA91BNm/vjOKiF8PE+hXqPWSWL1XwfV
+jaWcBOiKDgu3WgHGK0vwzox5zkGlQ1V8U79y4xqaV9NSPwamiNLbE/oxJZhd3b/Z
+XP+hGHnIZN6nNlkBJ/68anWM5vZJyAf01H17Ze5yCezKk9SyN76nrSNih7joSzF5
+F5McgdYAIIOnhRMSbtOaAgDtVwwUMVImXm0tSL4cRgwkT+lIamWfYbZ6AO1//WLU
+qK44VHtxsrFgi8n1GI4Y8oO57Bw9mXRtca1jkqfONzdrNxKL1HqBxFF6aY1ePeuS
+H6cx3gAm6Mw9C0IkqxAClqKY0a0pdxAicOBQmur7SMJR9vHAa0XG9mxpRtxX4Oyl
+5ydP6c6rcgGU4JxODdU6o3mfJQPhsmmcov5hHBkrk2SHPhEVvS74+4b+ZVKh2n8x
+HQpjgnIi68zf0pmaTsjycLFDvoiBMHewtrsD+41wdh2/ci29hN7grbjeUG8HL9Wp
+nJgCfjYxry4upCoucEg4wCx4S9ooSOk2VbrWA+1eOuA/zR70dsL4IQFDsMNqkpoc
+q7myT35jpPJnb442RMe/MAPqtoM57K5h5LZZgNqyVlPlQvSzsTxb+FqX5d9032xJ
+e4utkeCgFqhoCUR1uG+K2o84/Lg7A7tX+VhBs7z4xTlkFALPoOwkqN+bUlCGskpP
+IeDe5a6Kaa2b0beaflSjMuZgcFZ5XbN+x0emG5Yby75QPBJbP0JpTZCR7agFBGMJ
+yVp87PsgCQXUDQ03C5uv4Vh07BDUBtMc6RTTaNVLWpoftYWYaqiipOh/X9UL+Gfc
+181HFRO0skf/yWjMKaY1AVTaKqWKQvgip3pzQoCBKbxvFbJTxiBRz1TYapoLzaFA
+kDTWlaYKql6AL+q731QaJcVGQ5nCQGHigCTt2Bv/PJalasSleZZUBH5hqyP+Pjsx
+/sfAEhXQXhEW1SZ3qtWTR93OZkt2SYfy6re6Uns2CQ72FczoVvI2IaXQyy/z/AHc
+qUcy1sjVzJqh7RZFt6AkObM4jsNcpWI/9++RvGc5xXeYrj5H9fRmeJk8Xu/IEnUp
+I6Ay5Sl7bxmrwdWvc4t/thntFhoHHOYJ3bixTEljmohpfw30GlJjkQHOZn+q0uQz
+ztum20VfroXjL+B6jmPHYUJdW3NvFkr78qvwRtYb7OtYhmbenKVe9ZNXwTmhBFhG
+7WTXJ/kXUHtOFQ4xWF6EiQ56VXW5mQ9hKMn+MUYnbQkQUiccADrN3QwXjk7WTC63
+hS4cA+35kLJpBseUJeMuLWgbwdrJIxBLkhz/zyUyqNxob9oKxqMtxX1RKe9z45Ff
+nIzrepCG5UEg118vAs7qulVjnu4HvCpz9FRgTB/ItfCi+nmcdivxsCLEFgNYgP64
+I6bVyHA9t9H51L4nGbRQfe/cGprXOIQIQY4qQ6gpev/RIslw84scEuwhtK4h4aaO
+AWLBMjj1VpOvYDp/ZgDaXT9lh/iN
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -5795,9 +6159,11 @@ repair_autostart() {
                 info "systemd 自启状态: sbox-usque=$(systemctl is-enabled sbox-usque.service 2>/dev/null)"
             [ -f /etc/systemd/system/sbox-usque-backup.service ] && \
                 info "systemd 自启状态: sbox-usque-backup=$(systemctl is-enabled sbox-usque-backup.service 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque-watchdog.service ] && \
+                info "systemd 自启状态: sbox-usque-watchdog=$(systemctl is-enabled sbox-usque-watchdog.service 2>/dev/null)"
             ;;
         openrc)
-            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque'
+            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque|crond'
             ;;
     esac
     restart_and_check
@@ -5813,8 +6179,8 @@ uninstall_all() {
     case "$INIT" in
         systemd)
             systemctl disable --now sbox-warp-keepalive.service >/dev/null 2>&1 || true
-            systemctl disable --now sbox-usque.service sbox-usque-backup.service >/dev/null 2>&1 || true
-            rm -f /etc/systemd/system/sbox-warp-keepalive.service /etc/systemd/system/sbox-usque.service /etc/systemd/system/sbox-usque-backup.service
+            systemctl disable --now sbox-usque.service sbox-usque-backup.service sbox-usque-watchdog.service >/dev/null 2>&1 || true
+            rm -f /etc/systemd/system/sbox-warp-keepalive.service /etc/systemd/system/sbox-usque.service /etc/systemd/system/sbox-usque-backup.service /etc/systemd/system/sbox-usque-watchdog.service
             rm -f /etc/systemd/system/sing-box.service.d/10-sbox-warp.conf
             rmdir /etc/systemd/system/sing-box.service.d 2>/dev/null || true
             systemctl disable sing-box >/dev/null 2>&1 || true
@@ -5826,14 +6192,15 @@ uninstall_all() {
             rc-update del sbox-warp-keepalive default >/dev/null 2>&1 || true
             rc-update del sbox-usque default >/dev/null 2>&1 || true
             rc-update del sbox-usque-backup default >/dev/null 2>&1 || true
-            rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start /etc/init.d/sbox-warp-keepalive /etc/init.d/sbox-usque /etc/init.d/sbox-usque-backup
+            rc-update del sbox-usque-watchdog default >/dev/null 2>&1 || true
+            rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start /etc/init.d/sbox-warp-keepalive /etc/init.d/sbox-usque /etc/init.d/sbox-usque-backup /etc/init.d/sbox-usque-watchdog /etc/periodic/hourly/sbox-logrotate
             ;;
         *)
             pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
             ;;
     esac
     rm -rf "$CONF_DIR"
-    rm -f "$CORE_BIN" "$SLINK_BIN" "$LOG_FILE" "$MENU_BIN"
+    rm -f "$CORE_BIN" "$SLINK_BIN" "$LOG_FILE" "$MENU_BIN" /usr/local/bin/sbox-usque-watchdog
     info "✅ 已卸载完成（配置备份: /root/singbox-config-backup.json）"
     return 0
 }
