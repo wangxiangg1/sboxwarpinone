@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.8"
+SCRIPT_VERSION="1.2.9"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -700,6 +700,42 @@ elif op == "patch_strategy":
         ddr["strategy"] = sbs
     else:
         ddr.pop("strategy", None)
+
+    # 成对清理已有 dns-warp 与托管 resolve 规则
+    servers = [s for s in (dns.get("servers") or []) if s.get("tag") != "dns-warp"]
+    route = cfg.setdefault("route", {})
+    rules = [
+        r for r in (route.get("rules") or [])
+        if not (
+            r.get("action") == "resolve"
+            and (
+                r.get("server") == "dns-warp"
+                or (not r.get("server") and set(r.keys()).issubset({"action", "strategy"}))
+            )
+        )
+    ]
+
+    final_tag = route.get("final", "")
+    is_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and any(
+        ob.get("tag") == "sbox-warp-1" and ob.get("type") == "socks"
+        for ob in (cfg.get("outbounds") or [])
+    )
+    if is_masque and sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
+        servers.append({
+            "type": "https",
+            "tag": "dns-warp",
+            "server": "8.8.8.8",
+            "detour": final_tag,
+        })
+        resolve_rule = {"action": "resolve", "server": "dns-warp", "strategy": sbs}
+        sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
+        if sniff_idx >= 0:
+            rules.insert(sniff_idx + 1, resolve_rule)
+        else:
+            rules.insert(0, resolve_rule)
+
+    dns["servers"] = servers
+    route["rules"] = rules
     save(args[2], cfg)
 elif op == "list":
     cfg = load(args[0])
@@ -870,13 +906,40 @@ PY
             ;;
         patch_strategy)
             _sbs=$(sb_strategy_value "$2")
-            if [ -n "$_sbs" ]; then
-                jq --arg s "$_sbs" '
-                  .dns.strategy = $s | .route.default_domain_resolver.strategy = $s
-                ' "$1" > "$3"
-            else
-                jq 'del(.dns.strategy) | del(.route.default_domain_resolver.strategy)' "$1" > "$3"
-            fi
+            jq --arg s "$_sbs" '
+              if $s != "" then
+                .dns.strategy = $s | .route.default_domain_resolver.strategy = $s
+              else
+                del(.dns.strategy) | del(.route.default_domain_resolver.strategy)
+              end
+              | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+              | .route.rules = ((.route.rules // []) | map(select(
+                  ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                  )) | not
+                )))
+              | (.route.final // "") as $final
+              | (
+                  ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                  any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks")
+                ) as $is_masque
+              | if ($is_masque and ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
+                  .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: $final
+                  }]
+                  | ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr
+                  | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                  | if $si >= 0 then
+                      .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                    else
+                      .route.rules = ([$rr] + .route.rules)
+                    end
+                else . end
+            ' "$1" > "$3"
             ;;
         list)
             jq -r '
@@ -1695,6 +1758,7 @@ check_and_migrate_services() {
     _cm_need_wd=0
     _cm_need_lr=0
     _cm_need_ut=0
+    _cm_need_dw=0
 
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
@@ -1806,6 +1870,26 @@ check_and_migrate_services() {
                     _cm_need_ut=1
                 fi
             fi
+
+            # 2d. 检查 MASQUE 非默认 DNS 策略下的 dns-warp 与 resolve 规则一致性
+            if [ -f "$CONF_FILE" ]; then
+                _cm_dw_ok=$(jq -r '
+                    (.route.final // "") as $final |
+                    (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
+                    if (($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                        any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks") and
+                        ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
+                        (any(.dns.servers[]?; (.tag // "") == "dns-warp" and (.type // "") == "https" and (.server // "") == "8.8.8.8" and (.detour // "") == $final) and
+                         any(.route.rules[]?; (.action // "") == "resolve" and (.server // "") == "dns-warp" and (.strategy // "") == $s))
+                    else
+                        true
+                    end
+                ' "$CONF_FILE" 2>/dev/null || echo "true")
+                if [ "$_cm_dw_ok" != "true" ]; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE DNS 解析规则 (dns-warp/resolve): 缺失或参数不一致 -> 已修复\n"
+                    _cm_need_dw=1
+                fi
+            fi
         fi
     fi
 
@@ -1844,6 +1928,44 @@ check_and_migrate_services() {
         else
             rm -f "$_cm_ut_tmp"
             warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            _cm_err=1
+        fi
+    fi
+    if [ "$_cm_need_dw" -eq 1 ]; then
+        info "🔄 正在修复 MASQUE dns-warp 与 resolve 路由解析规则..."
+        _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
+        if jq '
+            (.route.final // "sbox-warp-auto") as $final |
+            (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
+            .dns = (.dns // {}) |
+            .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp"))) |
+            .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            ))) |
+            .dns.servers += [{
+                type: "https",
+                tag: "dns-warp",
+                server: "8.8.8.8",
+                detour: $final
+            }] |
+            ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr |
+            ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si |
+            if $si >= 0 then
+                .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+            else
+                .route.rules = ([$rr] + .route.rules)
+            end
+        ' "$CONF_FILE" > "$_cm_dw_tmp" 2>/dev/null \
+            && "$CORE_BIN" check -c "$_cm_dw_tmp" >/dev/null 2>&1; then
+            mv -f "$_cm_dw_tmp" "$CONF_FILE"
+            chmod 600 "$CONF_FILE" 2>/dev/null || true
+            _cm_need_sb_restart=1
+        else
+            rm -f "$_cm_dw_tmp"
+            warn "⚠️ 修复 MASQUE dns-warp/resolve 规则失败，已保留原 config.json"
             _cm_err=1
         fi
     fi
@@ -3706,6 +3828,14 @@ warp_build_install_config() {
         }]
         | .route = (.route // {})
         | .route.final = "sbox-warp-auto"
+        | .dns = (.dns // {})
+        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+        | .route.rules = ((.route.rules // []) | map(select(
+            ((.action // "") == "resolve" and (
+                (.server // "") == "dns-warp" or
+                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+            )) | not
+        )))
         | .experimental = (.experimental // {})
         | .experimental.clash_api = ((.experimental.clash_api // {}) + (
             if (.experimental.clash_api.external_controller // "") == "" then
@@ -3749,6 +3879,14 @@ warp_build_restore_config() {
             (.tag // "") != "sbox-warp-1" and
             (.tag // "") != "sbox-warp-2" and
             (.tag // "") != "sbox-warp-3"
+        )))
+        | .dns = (.dns // {})
+        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+        | .route.rules = ((.route.rules // []) | map(select(
+            ((.action // "") == "resolve" and (
+                (.server // "") == "dns-warp" or
+                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+            )) | not
         )))
         | if .route.final == "sbox-warp-auto" then .route.final = $previous else . end
     ' "$CONF_FILE" > "$_warp_tmp"
@@ -3813,6 +3951,16 @@ warp_build_route_final_config() {
     jq --arg final "$_warp_final_tag" '
         .route = (.route // {})
         | .route.final = $final
+        | if ($final != "sbox-warp-auto" and $final != "sbox-warp-1") then
+            .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+          else . end
     ' "$CONF_FILE" > "$_warp_tmp"
 }
 
@@ -5590,6 +5738,30 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
+            | .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
+            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
+                .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: "sbox-warp-auto"
+                }]
+                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
+                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                | if $si >= 0 then
+                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                  else
+                    .route.rules = ([$rr] + .route.rules)
+                  end
+              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
@@ -5625,6 +5797,30 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
+            | .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
+            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
+                .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: "sbox-warp-auto"
+                }]
+                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
+                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                | if $si >= 0 then
+                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                  else
+                    .route.rules = ([$rr] + .route.rules)
+                  end
+              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
@@ -6021,12 +6217,8 @@ masque_resume() (
     masque_install_services || exit 1
     masque_service_action start || { err "❌ 启动 usque 失败"; exit 1; }
     sleep 2
-    if ! jq -e '.outbounds[]? | select(.tag == "sbox-warp-auto")' "$CONF_FILE" >/dev/null 2>&1; then
-        _mq_tmp="${CONF_DIR}/config.masque.res.$$"
-        masque_build_singbox_config "$_mq_tmp" && "$CORE_BIN" check -c "$_mq_tmp" >/dev/null 2>&1 && warp_commit_config "$_mq_tmp" || { rm -f "$_mq_tmp"; exit 1; }
-    else
-        warp_switch_route_final "sbox-warp-auto" || exit 1
-    fi
+    _mq_tmp="${CONF_DIR}/config.masque.res.$$"
+    masque_build_singbox_config "$_mq_tmp" && "$CORE_BIN" check -c "$_mq_tmp" >/dev/null 2>&1 && warp_commit_config "$_mq_tmp" || { rm -f "$_mq_tmp"; exit 1; }
     rm -f "$WARP_PAUSE_FLAG"
     info "✅ 已恢复 WARP MASQUE 自动出站 (sbox-warp-auto)"
 )
@@ -6071,40 +6263,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB6SFEyWXp4UitSSnkwWnZa
-T0N3L0dBIDE0CkFSQTRrNlNPeUhURDJWa0FyWXprNk1HZTRaODNzY2s0NnFqeTdy
-N0ovR2sKLS0tIHR2b3hZeVdqL1E3eHA2NVhIUTROTkhtOXdEM2RRcVNEZVF1eERw
-MTlPZ28K4qi4mBsZXzqlQBM6Npraz6SA5/qbQ3RkHq0VACCdJE8eATbnikESt6ai
-o+UcKvsqmzo3nBMefFgfSlmDouBq07W0dFhcU3wLQPer0huQPwLOkcS0ez2ycPCz
-CckDAZZI7CdqXHNogdbCcrmf2f5wGmUiqtCsxdG+VXK+RzPQCxY/DgEc1I9LtyyN
-NNgrlIGUkYY0Ogyk75zm8RHiblGW1vASPOvDEa6y7CrR03XX4OPAfYUsUc/cgJ8j
-1UWfXXb2T7Makh1R+joWDVf+ahKOTrOAAlCeHPvrKAKL66wCCuxr95bLFyoG7ifE
-1d1TuGhrgIUaOYKg9sGiuR1NpXGfD0ITs+1fpgQkac/AH48oxCLuSGtsI51tvvQk
-oKojj1GyzFnhhPL34e2YjCDSigy+BlFTn3JB2yRPJ1RXaM/3QSdkyLXz5IYRMOiN
-fuSvmO4ajJmbLuxce+fbB3lod8TawIr8tKh83RUZAquK16pDVIJlg91iSLP6F0IU
-ygVh+q6dEJrMN+HJlNAe/K3fc77INdxu+w3OBHhqEhGL3J4qkyWykNvW4kzmovuN
-zdBVU7Dnk2KDVbqAVWbtDbJAIHx1h4jl64ACwfQkyL4t1wrSvH/YDg0siyqnIWfN
-yx1QnuHjTZg5oezAEzmOJfjrortedd7bsDd63nRfTcWL63p7DdzliYnwBtjtEHp/
-0F2s21Q82dPg5xsJqxIpAFq5JADROrl6WA2NjpM8nzWRpMbuVdoRtswnlYCi0hzt
-c8Sg+j6t6Oy3THhbNsGs1j0PSyE6lo8Ph+Zx4oER9EnL8gzgpHUoA8/G4f2fydEC
-qdrVqvb2kN7kNzHbyWI5VjQHQxnf7OyLAPBQp3VsRfuTa/tny0zlujutQ+f8gNHD
-hR+2bB9tV5gwAT7F7agicAC8obsGXkCO0JSLxsVXDb5ujydZ8M8Oworx8MzEKbun
-p3L5nh1THsza/oKeOL3L+UvpQfaQu1igCkC92nD/Va5x5H3tKT3bd3gxGxo6eV5S
-+wPVyIFePNrpUr2fwsKv1Jb/WPILiRxhuYqIiR50/oCM3gJWeeGYxaXdqW753qQ9
-3PvT6CkYF6VbUwZbRHvOFlK/ESEBhcF8jCuJ5Oapl16mdSHyG86223k/6u3mwZcv
-QFGce8cu/zj8hDNftdx1Tehp6o7ziJKNSW5f+F/WWI2tW4yGe9YYPm+24FH3yXxG
-aavXrh2aftULjG7Bi5NJHv8bLHvnCUej1wITEeqheUYmfEVZwOeWl8w2CmsHqDus
-CxRM+dbQ80et63p0aOKBg4FiVy9yZF5lv7EpQo1K4s6hdAFkQ8+fW4gQWvEo6SQB
-D/koIYlHdnOMStai5hIIW1FvhsYp7HL+XjaYvbSb1PZKq14v1SyFx9UALpZHYCud
-rkdrbPoRh4qEfJlxMXltacmO4OiZuyedv1B7An/T7y4ENCDiTK/itbXT38g9sgob
-thoVmpYoUJjTo8ZKr+r27oGgqb6AmOm1Zq7eFJyuLLFrytTGraSEhGRnOjWltP8H
-BxaPb1T0Pdi/1JJrOCKmbLigiJSZHP2yDlxazHTpoGyHGXo1H1qs+uSaVd0hAzau
-bP0dRfoPHG9cFhnLn1AXRC7vLPg+GZKPg5WGoZhSYOBoG2+akmerzVw+gT8U9B6j
-92r5aSGS7ByI1ZBS6bC7Pi/yQEjb5bPVgqN0iUOs/IxaohA7LwHjDDT3sCc/V8pC
-nk1YDGbu6ZEaI0oNv0tWnNkcUNYJdEMPVaNJbmqKV3IaXmbczgllKlxEymveeNII
-1DoHrihNcFwy7BarQrbKdjZruboi4BcxcsvDXygoMoI6piT5bVuFDctSCOZfv1c2
-xANJiU2Zj+esUNpabeAoIknrNnwYf8qtTm+N2YDbdNsrYciTT+FA4AGLet7zxi3C
-iLxJWi3GMlkAiekDbfxhqbvjSeA1
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA2YWpxaEp4UEtJSzRveVR2
+MEgvOUl3IDE0CmJaWkFPT0FuMW1QTmlDalFPdkJ3MGpqWTUwQWZkMkFHa2tTd2Nz
+ZE0wcTQKLS0tIFpkVkwydXFueG1PUlZ1OEVYL2VJQzFqdDgyT0hSdHpjZ0QwSTE1
+eSt5LzAK7ds5fAnQNkZ5AVaR/9zDz10fpKRk2rtSpOWPx4071j5I7VBkRkj4tt6S
+KYPS2qWEGolqmm/2Ks27/9IVRk+Hd5qFq51B10sBs03lf3MGihXLd8g95riLjkJl
+/vYGxLHvoSTehxDAyzG61KQFoYUf9mTJ61xeoSyrWstfPIaHxtTrNxOIP+FUG91p
+1yi1x+g4/U3WjfV4YJKDAPgSgL0H59uZFzcHz4fgXyW8MfHXe3Bb/XXdpKRuFl5V
+mI0gUID7ecMIo124abQwUOuXUlxMG7zk8w76dkM/5EknQu27gboe49WnlCmnl3TP
+bng6xtFo3AeY9EpxCxUY5xZ9tbkxg/OQN5aZB8IeTIgGdpb5fBxqC5g8eLVOK5tW
+mTWO4oY2XtBymXFDKSp6PtL7PYv7hDzu7s1NaDEQopobzLJPwShg6eSEX/66r0Fo
+3U9na2VdFMk1DlwWRB/mLRCPZF9e+1UhzSystUUb7nfHVSDoP5obKxtXcfs8LaFp
+qjczPRTL2bAz6i2a9XZBSfj70dk8rdaPne33M1zTjqXbngUWOGWqv4RweTjS5Mu3
++6BtAjePyoizBacDusVn5+Xwv3G1ufEvdTuMojpWfI6hwPp17SJJYC0nlhuMpu8W
+ErkqVuZMAQUDvpDUNni0eg+CYGet2D4+Tf8xzzYAD73pbWIoJrZaki89YmbRqsh1
+/z8rKwJ+TZvk1g8YaS4k9J9gYWCVQYy1YZR+HbSQ1OcMD7wfT5DUGfWBCi+sgR5L
+ghGBdR3D5FbIZEeOLolrqFF6tH+8lHQQb0+M/xxhIeUhHTheLjfTQ9uTgmhasBIi
+T9Exvcjn9iQRmjM15VteIi8xsFx54WJgbogsfmVxO1g82FFMAGzdTKOt7Frg809Z
+sOKgslc3g8cN2TbL3KWsbx2/E6Md9/dehJ3P+dguP1z8Mx5K6wQ1jAOnJIDIQQMr
+rF21H7ftjE4ehazrvfwSCMHNmSZspv7MTXMrnfu3wRqAb+xlcyzyx3wHCeWcj5iD
+0PbUkeIXSlo7amPKbxoGeYu2xBIpv3lLyhE08vrZPP/y3sg1xxEpvxyxvs+tL38+
+H9A+b2n5vWDqGV2XUsNAd/gmoyqPnzXoqNpVylUZ+zmjDYhPf6nmQVHPKsYe8xh3
+Q4NuFXZsc2kR+svpC4t37iRLZIc3y4KFGwVf1fw0IHAJgGjbqNjW0xBOJz35jJ/l
+gdBp6McHb7qlSD/NQzMaFtZ62zMroEgoMW8GsIRZ9+6FllhvrHp+zh2fQtdpnQ5M
+qpuSlb/FAScfFJIBtMDIcXvL64rVdzCJ9uaugRzq8UllOB5JG2jh/tRYm47Jg1XS
+CKMIcZMBUkHhbh3U6I4dI8JO9NSekLeCpLnPPlVqfLCpwLEiHKSh01HZLtNS2eZF
+MHS5nyNJ0DfWU0j8uxgB1e6b8WK188ShhNcbd62/mv7NbEZMjryRngzF6ItvPyyj
+FAcjECOBi837Cy20pYJgY2r2LJ8yaxshUVwY5Kr6t67UvnMWF8qxrlEDN8WvHnn1
+aIZlx4rrYHNbcZuIZLlg0KLg3KiqXCcm8KE0gm7QohVicclgP9j1i2BIElEAlShZ
+OvsPrH/YdHt2Kw9cZtDxXhiIwyoYbT2+3YSVp1CrvYGagh4g+OwvErmUOGftfvX/
+RqJzf3k4PJ2/7Ika21q3RAlfq1k1iC0Z5FFp0Yxe4s1ANdPkJZ43oRLjOCWls6vS
+jaFWdR8xJ+mHu3McAL1p6739p4FQbF0WZbBGUIsM4+i9eB6+gWVOX/vrEwU5+n8R
+2EJd5wdGZ75YyE3ibn8VBsuaET47t7BsJs4mKk9ONbXZsJEK8io5y1gA6vr5v3KY
+Whsvm4UE5LnX0qTivdP9wxtqHUwsJaD9W2B3YGb5Zk64D4THO4WkgbaQZBtcM036
+adU8PR2Kag1SfSKzDzKSpSKFHRyu
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
