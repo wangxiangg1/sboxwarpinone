@@ -5303,6 +5303,48 @@ masque_choose_arch_menu() {
     esac
 }
 
+# === [embedded: origin.age] ===
+write_embedded_origin_age() {
+    cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
+-----BEGIN AGE ENCRYPTED FILE-----
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBWUllrZ0xSeXlhZi8xYUky
+QzZ4c0F3IDE0CjNsbis3VXVxdExrbVVDUlRja3htOW9Ta0s2bFdYNUNCRktDdXVK
+SUNEdU0KLS0tIC9aRUpyVmpKdW1IYS9UWUpqUDhzTmtzOWJPTGxHRTdhaDNUSjlH
+eGV0b0EKFPBv9G97TFn3XnPw5wMqx7PDI+Fon03kdu9dG3KmGunp+ftqq1czq6Qr
+4TDpj6En8VJ5c3VkYy84PodNuG2P/y9dQiAkgh4WooP1PlgtsuaIDWwg6uGqYtu+
+YHFyP/MwwwGrEHb1M1QQ8Mr0tJkUQaV03pCILTlz8c/jOT7Xp8Pc7DI3GZlK4bmC
+rm7OJEOM6Z6rUOxIFP5qnNhU1zO4JLUj3ovIhNkPaq6XShIAE4YV2FSdNVKluPDB
+llT1HOZRPkUMKVAMwopb175YxDMqbtUyeJ9WWXw7u2YZtFGd6Y7M1FGnADCQE6RA
+Uh87CKiTAedqir+x/p51fvtX1dEYlWllyjKfzSpHsMGCd++0vNceeeRfPEBhbgsO
+hFZDCpc/Z26mwX2Y+01sICyJ/0XOf5Nw1fvp8H7wUAKhKvOKM0MFUCwfF/66UhH0
+4tCFE7rk/9iL8HwICbtIoZN0pjZXO2r55TOZdCFwcRb9Ei4BYIF0QHzcpSsIELbl
+GEzJT5YJ1VBDgny0G6gvgLHeutA/Ii/5NqXPSjp8VTojUhZKJCTSWGEN0iqOgxLB
+xLqSBgP7YTv85zRLQ7UpweZlAQoXkstqUhH/oZsjFwu4pG9P9zHs0Manu2QIgurz
+yBHEMjTlQzHjvm4DU6ucZgQZnorWWY9rftohSl6PrpkW+NM0M5+iGsHEhzdllGH9
+c9jp9GHaPQ4qH9dobMDo3ROfn1ladZqEU8V49NTyqSTHu00NZgvghpl7SZLmZvTF
+IKvjI1upRFRHHSt0IByZR5u3eDSp6yK0D7Y5ChYSh12L35AZ1g+wKj8g60+Z+0lF
+yDRysQPfPdEQa9nRqY+yD3/F7Qi3eSt5CdRBul2rCm05B7janZTjpU/oForU697i
+kexfPFZ4Gab9a5I3Bwe/gMHIjOe9J8l6ndYftvQItTfnJ63iSdTU5/XsoNVijDqk
+Tt3gKx3ryGM24PUqaNfiRorAD6/RVhQutEN1EioS0d41Wswksk4XjPxs3WX7j4Qg
+U/ZXny7WsFtet2+NIk2pN/UjGvG/U3rBnPqzFX7lQzkpgjPs+oC6BdFTZNS714Ok
+NfNS5/Nnkg/xGbzH3EBqUAQO8HWUCi4MCmxd6BKdHvOYFhwbgSJv4t4psVrMlxC/
+/JZ2DbaflbgofM+EpSKyuoA00qFYI/NRMLCIk8qiKIuYiNcmvHACI8cDQcOomiKh
+9XOENBIes+J3dwd+Ej1v/FqmExtroOSZ7uDn+Jwgmaf71WwjXi0GzDNka2pCCvCv
+Tuq46tQ14E73u9VMZ6CiSu95kFY3huTKDwmaiJq6X0xMcpb5prikJJlgnKgWfAB/
+cgeEuUD0zI3/SVLu28ymhra1Bon0NB1UQAbnF0jhAwWbEXwaJmGNcQ69xhCXBe4E
+vWdre87PWB8bY3BRjX9GQkb9ZRCBDpS2I6S0e6IX35tOkNktg+MyrfsqWmFQgbNf
+AXKOr4VUwWewGm8GGYojXAjCqRFKnYMUdgiNRkxWS+3FChRtRxtKiKVQ/9LJbK+F
+W+v0qrSfHpuDJTLUYCNgw+zLl6syYiQZtHDOxtrHPwvwQISuA+DKtbhqMcX4poiA
+bm+9dsQMp1hfbHo3FeMB2QbsuElmEVWeAZ+p3uZF8pwCfoUKp3q3Fi8sfejcAKlj
+YbsFFXCT96rMlbR9HpWKc85fAFlIv0uoYcmWOU2rDk9D3Xa3OrGUdogzeEmAgCWp
+4YeCeJ/C/GHYSjAnjSuI2K5uz5iqPSRuBmg2PiXq+jbcZ8xcImYlHt7AkPGCNJ9B
+VvGd4sUp1igUJXpoJbDp+AzKkBf/35WSjsngCrmlq7T1SjknBY+6rsghWdgBFdBx
+qwgGiotYmXxz3GVsG9j6SplUV3jogCU/LzKer2PUTwNkCsypz/eZX020nZeijk4N
+ew58eW081AQmymQZfSR+fCWvfoYT
+-----END AGE ENCRYPTED FILE-----
+__EMBEDDED_ORIGIN_AGE_EOF__
+}
+
 # === [module: 90_main.sh] ===
 # ------------------------------------------------------------------------------
 # sing-box 服务控制、更新/自启/卸载、主菜单与入口路由
