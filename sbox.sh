@@ -1687,6 +1687,7 @@ check_and_migrate_services() {
     esac
 
     _cm_diffs=""
+    _cm_err=0
     _cm_need_sb=0
     _cm_need_sb_restart=0
     _cm_need_uq=0
@@ -1819,18 +1820,18 @@ check_and_migrate_services() {
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
             info "ℹ️ 已跳过服务模板同步"
-            return 0
+            return 1
             ;;
     esac
 
     if [ "$_cm_need_sb" -eq 1 ]; then
         info "🔄 正在同步 sing-box 服务模板..."
-        write_service
+        write_service || _cm_err=1
         _cm_need_sb_restart=1
     fi
     if [ "$_cm_need_lr" -eq 1 ]; then
         info "🔄 正在部署 OpenRC 每小时日志轮转..."
-        _openrc_install_logrotate
+        _openrc_install_logrotate || _cm_err=1
     fi
     if [ "$_cm_need_ut" -eq 1 ]; then
         info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
@@ -1843,37 +1844,39 @@ check_and_migrate_services() {
         else
             rm -f "$_cm_ut_tmp"
             warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            _cm_err=1
         fi
     fi
     if [ "$_cm_need_sb_restart" -eq 1 ]; then
-        restart_and_check || true
+        restart_and_check || _cm_err=1
     fi
     if [ "$_cm_need_uq" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque 服务模板..."
-        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main"
+        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main" || _cm_err=1
     fi
     if [ "$_cm_need_ub" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque-backup 服务模板..."
-        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak" || _cm_err=1
     fi
     if [ "$_cm_need_wd" -eq 1 ]; then
         info "🔄 正在同步 ${MASQUE_WATCHDOG_SVC} 防假死守护..."
-        masque_write_watchdog_script || true
-        masque_write_watchdog_service
+        masque_write_watchdog_script || _cm_err=1
+        masque_write_watchdog_service || _cm_err=1
         if [ "$INIT" = "systemd" ]; then
             systemctl daemon-reload >/dev/null 2>&1 || true
             systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             if ! warp_is_paused; then
-                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || _cm_err=1
             fi
         elif [ "$INIT" = "openrc" ]; then
             rc-update add "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
             if ! warp_is_paused; then
-                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || true
+                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || _cm_err=1
             fi
         fi
     fi
-    info "✅ 服务模板同步完成"
+    [ "$_cm_err" -eq 0 ] && info "✅ 服务模板同步完成" || warn "⚠️ 部分服务模板同步未完全成功，请稍后重试"
+    return "$_cm_err"
 }
 
 # === [module: 40_nodes.sh] ===
@@ -6068,40 +6071,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB4NUhvRDFLUEFrKzl4VWtZ
-UnQvVXpBIDE0CmRuKzdqVS9nZmlRMXIvVEFmTVZON2hVL0FBYVdzS2Fwb0o1SDZ0
-V0JRMmsKLS0tIFJzNjBIV2NMMDlsSDlHc1pUYXVndkg2NVo0MUtQWHp1c2F3QjQy
-a0V4WmcK4KZMf2+zswtqEoB7g1pCt6N1xy+hw0PUzk30eoZIeDf3nZfPIrRXEYP7
-+rPCf3e3Rii2eP0fIaQiRYbP+EK67K4SrtNPAdtFN8KvQFOrepARz5THgi72zzfM
-yURU7ZS1sT4txtiyKDZ2GO1r1AFmX49te3Zfrtmh34AGu2/BgFvLGdZuvxaz4sCE
-vXRxEypFp/74vN3HVmVZJg9YOqX3+n5fr6SMUPK8UyaxS0/e18Wog1XhALdldC/M
-eZeNidp/F9J9oUKJHdrO4uSp0ZMmwVBZYitk1xA7YFjfWhXejmPgjpHOLOvQNM0F
-0lirGy6Rv9kwccdTURi8hY8s+38Wwau31OjWIcxGHUPhtVo0sxwJa3kDRLOKISVJ
-xKqKn3OpOHyk5FS+OcYP0I8nsdAKpC7cmfLIAlmhGBhVJdhhVPSlaAtOCG39VW2t
-Awqjgi/qAsOVX4BAX/rWmtUWWEem+IiB3RY2IpCl1lBkfTmmUJTCKaq9Z26S3jFC
-6dlOtKUhXgHjj7BPczqziMqHBYr/fH8Ad9A/KRfaEMRceGNOD+aE7Maa9Zs85eNe
-4/REPSog6IcIgG7QynanJnSCKp8LwqvZzaYvV5F5GA0D3hawxCn+PwWg4yEnOgcX
-ebvg8iMb+QBU/3scALgIvm6Or3ifzJ52XHIgwLpJGabeewd+eSF5pLDBrhxT9cDI
-tD5nzoDMvOrF3jRnSMHSfXvA2IvJ5TP50OXDp4KGVpxHYHXl3e8NbK0HU3vgSLPg
-ZNd4vs5Y9K1TQvsB2MmkQ0uLJL2/Nd0Xtf+GD7rocnj94UhXe0fpOcfmJomYTFrW
-YcD21NH7Pfjs24D/pbaiKhEmLrNh39s+apt/1CDodI7rFc1KoCHUGLOQMBswZ8b4
-ceDiJhdOtALqoFlPIMgLaGZtV8XD8klh722SlW6JXMlJIeleiVsAKx0pCPkVoS4j
-w7p1dvPutsMQiASreeWrmZnOtQ6+Y0SPCMCiW+BmN3e4d6FUFOApcM6d6WEfM+DE
-wAXqFaLVgnQihNcuOujdqoIwccKvPYeUsdDdPipdf8lYnGUegxXlZI030VpyGYBa
-BXjSn9pO3gB2DV5TstnFljRqUEMzePaneXKXo1vcceH+oSiIc/fH3rcXj6EONmEq
-JX+TbwTp60CXxIwKen8fHHYhtSSMVwYVqlT8rqPEeBYaS0Lj8JRa77KiWVbPc6wA
-Jp1F4a9ep0cDVtFj9eXE9Wfko0OQanhWaTZgUjh0n6izt1WjKG/XvOuJg4yBL6uN
-l20Hm5jI08WGziPfW2HzqB2l92S9z3lZ6gy+BzV22nDzaT7d+5hqGHTAWwEr+r+Y
-1nQ3XLGe+eVdgM1+nSowW2lEdqgIin09yYkdXrl07Ql+BG00N13qCfHQYzqqF8fq
-8UmGDtfPOK4mnwxr76ttJITLODbeXHjrjcSqv3RaC5iUn1Wx8R8/SFzH7/lviegB
-jHbhO1vWsIgxn1/dwEMWiLZpZTAhmb+H/8t9KDrHKcP+Svsr7ohzvG/MB7vMhssD
-qsK+QXp4SCl3j2UP9pL8CJSaGnZHktXOhUTEJpLrcGN/uErdfQzQZuSCEuW4uWRJ
-gbuWFRVchFemrTcu3jCyEVVu3S+SdrXpTfAOc7aw0mQvnfwRxTKqj5zcxb68PjPn
-y6dwPTE7/lK9hCoRg251Ci19gETm0p3tjTvVRvMArwLUQwedtQS9H2N+SQHQRmIq
-JcvSbnsguK+mVVarNqa6S6ysV8wmOs2zjIZabuvo2f6kMdKsEPC5Un9XMjooI0kU
-493QjOb3ZgHhdf2UwZOyU9TrC5MHdD064muD0dGiNNUs4SimZ0AWUXtwm3VtSW0W
-t0fNoPOG3rHm9f8xI1PIQZ+br7fD+CyBppWS2bSn9n5DYqe8nl2xOV/iw2bm4oqN
-+Dn2qpk8ztije2BGe5RCyERNCv80
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB6SFEyWXp4UitSSnkwWnZa
+T0N3L0dBIDE0CkFSQTRrNlNPeUhURDJWa0FyWXprNk1HZTRaODNzY2s0NnFqeTdy
+N0ovR2sKLS0tIHR2b3hZeVdqL1E3eHA2NVhIUTROTkhtOXdEM2RRcVNEZVF1eERw
+MTlPZ28K4qi4mBsZXzqlQBM6Npraz6SA5/qbQ3RkHq0VACCdJE8eATbnikESt6ai
+o+UcKvsqmzo3nBMefFgfSlmDouBq07W0dFhcU3wLQPer0huQPwLOkcS0ez2ycPCz
+CckDAZZI7CdqXHNogdbCcrmf2f5wGmUiqtCsxdG+VXK+RzPQCxY/DgEc1I9LtyyN
+NNgrlIGUkYY0Ogyk75zm8RHiblGW1vASPOvDEa6y7CrR03XX4OPAfYUsUc/cgJ8j
+1UWfXXb2T7Makh1R+joWDVf+ahKOTrOAAlCeHPvrKAKL66wCCuxr95bLFyoG7ifE
+1d1TuGhrgIUaOYKg9sGiuR1NpXGfD0ITs+1fpgQkac/AH48oxCLuSGtsI51tvvQk
+oKojj1GyzFnhhPL34e2YjCDSigy+BlFTn3JB2yRPJ1RXaM/3QSdkyLXz5IYRMOiN
+fuSvmO4ajJmbLuxce+fbB3lod8TawIr8tKh83RUZAquK16pDVIJlg91iSLP6F0IU
+ygVh+q6dEJrMN+HJlNAe/K3fc77INdxu+w3OBHhqEhGL3J4qkyWykNvW4kzmovuN
+zdBVU7Dnk2KDVbqAVWbtDbJAIHx1h4jl64ACwfQkyL4t1wrSvH/YDg0siyqnIWfN
+yx1QnuHjTZg5oezAEzmOJfjrortedd7bsDd63nRfTcWL63p7DdzliYnwBtjtEHp/
+0F2s21Q82dPg5xsJqxIpAFq5JADROrl6WA2NjpM8nzWRpMbuVdoRtswnlYCi0hzt
+c8Sg+j6t6Oy3THhbNsGs1j0PSyE6lo8Ph+Zx4oER9EnL8gzgpHUoA8/G4f2fydEC
+qdrVqvb2kN7kNzHbyWI5VjQHQxnf7OyLAPBQp3VsRfuTa/tny0zlujutQ+f8gNHD
+hR+2bB9tV5gwAT7F7agicAC8obsGXkCO0JSLxsVXDb5ujydZ8M8Oworx8MzEKbun
+p3L5nh1THsza/oKeOL3L+UvpQfaQu1igCkC92nD/Va5x5H3tKT3bd3gxGxo6eV5S
++wPVyIFePNrpUr2fwsKv1Jb/WPILiRxhuYqIiR50/oCM3gJWeeGYxaXdqW753qQ9
+3PvT6CkYF6VbUwZbRHvOFlK/ESEBhcF8jCuJ5Oapl16mdSHyG86223k/6u3mwZcv
+QFGce8cu/zj8hDNftdx1Tehp6o7ziJKNSW5f+F/WWI2tW4yGe9YYPm+24FH3yXxG
+aavXrh2aftULjG7Bi5NJHv8bLHvnCUej1wITEeqheUYmfEVZwOeWl8w2CmsHqDus
+CxRM+dbQ80et63p0aOKBg4FiVy9yZF5lv7EpQo1K4s6hdAFkQ8+fW4gQWvEo6SQB
+D/koIYlHdnOMStai5hIIW1FvhsYp7HL+XjaYvbSb1PZKq14v1SyFx9UALpZHYCud
+rkdrbPoRh4qEfJlxMXltacmO4OiZuyedv1B7An/T7y4ENCDiTK/itbXT38g9sgob
+thoVmpYoUJjTo8ZKr+r27oGgqb6AmOm1Zq7eFJyuLLFrytTGraSEhGRnOjWltP8H
+BxaPb1T0Pdi/1JJrOCKmbLigiJSZHP2yDlxazHTpoGyHGXo1H1qs+uSaVd0hAzau
+bP0dRfoPHG9cFhnLn1AXRC7vLPg+GZKPg5WGoZhSYOBoG2+akmerzVw+gT8U9B6j
+92r5aSGS7ByI1ZBS6bC7Pi/yQEjb5bPVgqN0iUOs/IxaohA7LwHjDDT3sCc/V8pC
+nk1YDGbu6ZEaI0oNv0tWnNkcUNYJdEMPVaNJbmqKV3IaXmbczgllKlxEymveeNII
+1DoHrihNcFwy7BarQrbKdjZruboi4BcxcsvDXygoMoI6piT5bVuFDctSCOZfv1c2
+xANJiU2Zj+esUNpabeAoIknrNnwYf8qtTm+N2YDbdNsrYciTT+FA4AGLet7zxi3C
+iLxJWi3GMlkAiekDbfxhqbvjSeA1
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -6167,6 +6170,9 @@ repair_autostart() {
             ;;
     esac
     restart_and_check
+    if check_and_migrate_services; then
+        printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+    fi
 }
 
 uninstall_all() {
@@ -6206,7 +6212,7 @@ uninstall_all() {
 }
 
 update_self() {
-    _url="${GH_PROXY:-}https://raw.githubusercontent.com/wangxiangg1/sboxwarpinone/main/sbox.sh"
+    _url="${GH_PROXY:-}https://raw.githubusercontent.com/wangxiangg1/sboxwarpinone/main/sbox.sh?t=$(date +%s)"
     _tmp="/tmp/sbox.sh.new.$$"
     info "⬇️  正在拉取最新管理脚本: $_url"
     if ! curl -fsSL --connect-timeout 10 --max-time 30 "$_url" -o "$_tmp"; then
@@ -6340,16 +6346,14 @@ menu_system_maint() {
     while true; do
         menu_title "系统维护"
         menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "同步模板" "检查并同步服务模板与日志轮转"
-        menu_option 3 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
-        menu_option 4 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-4]: "
+        ask "请选择 [0-3]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
             1) update_self; pause; return 0 ;;
-            2) check_and_migrate_services; printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true; pause; return 0 ;;
-            3) menu_ui_theme; return 0 ;;
-            4) uninstall_all && exit 0; pause; return 0 ;;
+            2) menu_ui_theme; return 0 ;;
+            3) uninstall_all && exit 0; pause; return 0 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -6358,13 +6362,14 @@ menu_system_maint() {
 
 _auto_migrate_on_upgrade() {
     [ -t 0 ] || return 0
-    [ -d "$CONF_DIR" ] || return 0
+    [ -f "$CONF_FILE" ] || return 0
     _mig_file="${CONF_DIR}/.migrated_ver"
     _mig_cur=""
     [ -f "$_mig_file" ] && _mig_cur=$(tr -d ' \t\r\n' < "$_mig_file" 2>/dev/null || true)
     if [ "$_mig_cur" != "$SCRIPT_VERSION" ]; then
-        check_and_migrate_services
-        printf '%s\n' "$SCRIPT_VERSION" > "$_mig_file" 2>/dev/null || true
+        if check_and_migrate_services; then
+            printf '%s\n' "$SCRIPT_VERSION" > "$_mig_file" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -6491,8 +6496,9 @@ if is_installed; then
         speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
         __post_update)
-            check_and_migrate_services
-            printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+            if check_and_migrate_services; then
+                printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+            fi
             pause
             main_menu
             ;;
