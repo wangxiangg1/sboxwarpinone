@@ -58,9 +58,9 @@ menu_option() {
     _mo_title="$2"
     _mo_sub="${3:-}"
     if [ -n "$_mo_sub" ]; then
-        printf '  %b[%s]%b  %b%s%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
+        printf '  %b[%s]%b  %b%b%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
     else
-        printf '  %b[%s]%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
+        printf '  %b[%s]%b  %b%b%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
     fi
 }
 

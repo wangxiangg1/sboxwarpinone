@@ -39,14 +39,14 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.4"
+SCRIPT_VERSION="1.2.5"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
 SELF_NAME=$(basename "$0" 2>/dev/null)
 if [ "$SELF_NAME" = "sbox" ]; then
     case "$1" in
-        ""|menu|link|list|speed|warp) ;;
+        ""|menu|link|list|speed|warp|__post_update) ;;
         *)
             if [ -x "$CORE_BIN" ]; then
                 exec "$CORE_BIN" "$@"
