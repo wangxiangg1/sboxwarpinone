@@ -114,9 +114,16 @@ render_mem_bar() {
     _rm_b2=""; _rm_i=0
     while [ "$_rm_i" -lt "$_rm_empty" ]; do _rm_b2="${_rm_b2}░"; _rm_i=$((_rm_i + 1)); done
 
-    printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
-        "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
-        "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
+    _rm_sb_gm="${1:-}"
+    if [ -n "$_rm_sb_gm" ]; then
+        printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB  %b|%b  %bGOMEMLIMIT%b %b%s%b\n' \
+            "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+            "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_L" "$C_N" "$C_D" "$C_N" "$C_G" "$_rm_sb_gm" "$C_N"
+    else
+        printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
+            "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+            "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
+    fi
 }
 
 confirm() {

@@ -127,7 +127,10 @@ show_header() {
     menu_title "SBOX 管理中心 · v${SCRIPT_VERSION}"
     printf '  %b%s%b %b/%b %s %b/%b 核心 %b%s%b %b/%b JSON %s\n' \
         "$C_W" "$(uname -m)" "$C_N" "$C_D" "$C_N" "$OS_TYPE/$INIT" "$C_D" "$C_N" "$C_W" "$(core_version)" "$C_N" "$C_D" "$C_N" "${JSON_ENGINE:-none}"
-    render_mem_bar
+    _sb_file=$(_svc_file_path "sing-box" 2>/dev/null || true)
+    _sb_gomem=""
+    [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
+    render_mem_bar "$_sb_gomem"
     printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
         "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
     menu_section "主机公网出口"

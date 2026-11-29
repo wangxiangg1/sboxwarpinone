@@ -781,6 +781,18 @@ masque_show_channel_summary() {
         printf '  WARP 模式  MASQUE (usque，当前出站: %s)\n' "$_mq_default"
     fi
 
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
+        _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
+        printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N" \
+            "$C_L" "$C_N" "$C_Y" "${_mq_bg%%|*}" "$C_N" "$C_D" "${_mq_bg##*|}" "$C_N"
+    else
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
+        printf '  %b内存配额%b  单路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N"
+    fi
+
     _mq_st1=$(masque_service_state "sbox-usque")
     if [ "$_mq_st1" = "运行中" ]; then
         _mq_badge1="${C_G}● 运行中${C_N}"
@@ -939,11 +951,13 @@ masque_status() {
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
         _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
-        printf '  内存配额  主路 %s (GOGC=%s) | 备路 %s (GOGC=%s)\n' \
-            "${_mq_mg%%|*}" "${_mq_mg##*|}" "${_mq_bg%%|*}" "${_mq_bg##*|}"
+        printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N" \
+            "$C_L" "$C_N" "$C_Y" "${_mq_bg%%|*}" "$C_N" "$C_D" "${_mq_bg##*|}" "$C_N"
     else
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
-        printf '  内存配额  单路 %s (GOGC=%s)\n' "${_mq_mg%%|*}" "${_mq_mg##*|}"
+        printf '  %b内存配额%b  单路 %b%s%b %b(GOGC=%s)%b\n' \
+            "$C_D" "$C_N" "$C_G" "${_mq_mg%%|*}" "$C_N" "$C_D" "${_mq_mg##*|}" "$C_N"
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
