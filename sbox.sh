@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.3"
+SCRIPT_VERSION="1.2.4"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -70,13 +70,27 @@ JSON_ENGINE=""
 # ------------------------------------------------------------------------------
 # 通用交互、系统识别与合法性校验
 # ------------------------------------------------------------------------------
-if [ -t 1 ]; then
-    _c256=0
-    case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
-    if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
-        _tc=$(tput colors 2>/dev/null || echo 0)
-        [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+UI_ENV_FILE="/etc/sing-box/ui.env"
+UI_COLOR_MODE="auto"
+[ -f "$UI_ENV_FILE" ] && . "$UI_ENV_FILE" 2>/dev/null || true
+
+init_colors() {
+    if [ ! -t 1 ] || [ "${UI_COLOR_MODE:-auto}" = "off" ]; then
+        C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
+        return 0
     fi
+    _c256=0
+    case "${UI_COLOR_MODE:-auto}" in
+        256) _c256=1 ;;
+        16)  _c256=0 ;;
+        *)
+            case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
+            if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
+                _tc=$(tput colors 2>/dev/null || echo 0)
+                [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+            fi
+            ;;
+    esac
     if [ "$_c256" -eq 1 ]; then
         C_G='\033[38;5;118m'
         C_W='\033[38;5;255m'
@@ -87,12 +101,12 @@ if [ -t 1 ]; then
         C_B='\033[38;5;118m'
         C_N='\033[0m'
     else
-        C_G='\033[92m'; C_W='\033[97m'; C_D='\033[37m'; C_L='\033[90m'
-        C_Y='\033[93m'; C_R='\033[91m'; C_B='\033[92m'; C_N='\033[0m'
+        C_G='\033[1;32m'; C_W='\033[1;37m'; C_D='\033[37m'; C_L='\033[2;37m'
+        C_Y='\033[1;33m'; C_R='\033[1;31m'; C_B='\033[1;32m'; C_N='\033[0m'
     fi
-else
-    C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
-fi
+}
+
+init_colors
 
 info() { printf "%b%s%b\n" "$C_G" "$*" "$C_N"; }
 warn() { printf "%b%s%b\n" "$C_Y" "$*" "$C_N"; }
@@ -5669,40 +5683,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBGVjNzdnZOcXhDZ2ZhcnFj
-NktSeENnIDE0CkVhSnpqVTFqQ2dEMnozMzZDODU4ZWFhTUkrQzJrR2dYUXlzZ01h
-eHBITlkKLS0tIFJxb3dtdVlPVk1WSWhPQ2ZQT2M5MGNqL0lhanZvNHkzWTBNbzhI
-RUJBWU0K+dhlkXBCv+mjpD49Z+rtwAYxjvownbyd1Wtr32qLCcnhE1yHTB2gFFxd
-hULxCnkUvy7isjyu9+BOkgb36axzS5vY984RQjmdjPBZ8Te/5eed9ttpOYHo2qS7
-eSgPupSRVnIRKGOT/v9rscdwzygZkuREPpNQJwKfnf/7blNBPBDLsag4vHF/Uxqf
-LvrnpxJGoh9uzuq04fI1DKx/dn42d6lzsnOMnO4ujzzZTpX1oRWAaqetcAB3UtsX
-OJHiAj2kGTEQgvRxQw3aZJnxMhvvYAi664OsW4RdTfdY5izlMgd45zfBAItuh+G7
-Yfzi3uWq6eFlKUJGInyBUbwYzs5cNgXQdE3BBKP9rTxAs0T4UMmGmvaJ6aHE0Hn3
-Pn1sRAE27aTY6F6DkNO6y2YYRbKozBs/1mltmUh2j80ZWJfafJI9ASISoGNnq0UQ
-gbCdUHyKcHHJCNxNs9V39P6BX8ipaDL2hiDjaIN3aRWxCjvlcQHocRHdEUfrp7Tz
-ciJSvPweC+1einrJFSJyN2JZe6TIgNIPyfkWR+fmq48XfyfhWLWwyvgN/pXS1//w
-xsUKyOT9Z9AcpTuJ0iyyX6SceqpMFIcbmw/UX7iAhGHkudPOklM3or5QBIprdyI6
-ZynXvpLwZwvYtUnHTek8dDubjYvY0VvkoLZkKbOSOLzK/b8YHIZvL7DVzDqDuaHR
-lWN5qTOksoqhjfVAsUZM3p1QUeDSli6LcfeiYQh+E536Jw/AxS3n6LHsrtiJXKh9
-6Hl98MWlQKlErPHqaYObxGzDiri7jCu+nNbklYrHcNRjztks7o3r74h1GSFkAQG/
-+AP7Xu4tiUfTw+b7n25ZLNOS1tvyEIEgNul54Fr5J1IPB8O1DXR1jOnOze4pDpAM
-f0LRBuvlCYYKSyhC1hQwmhe6C8I+Bu5j/AHTuXW+P247FDDVNj88qN0f4YrWNI0U
-kyqtO7VYR8Edrpy96U1D5RnJFdO99h2ah58YScyWfjpCXXLT4goVhznrTXDph7CR
-+wokAfY941s3lchCdP/I4eKnt1gBsVS8RRSoVTTqKad0ogubXJHm1YSr+Qre8rBX
-5fwvfd+0iFtl6aVZJvUFGq2D4DJZTzwSJk2fN/jdTPnkOW98+dVH0OIdSwIyg1r3
-h6KlosnQ6mwQ+sc4g3QqMNBH3SPirnHk0JHWn9iF+tPuf+XD3G+OJkBaO7OfJfUl
-5aNNlqEYiV2Vffp/nnjkk5S/kn3rkvnetoJ3ssgmxK4A7MAlgK4XJkYIKr7ZQUFz
-rZQfsK8oTqe+Mmwjn8Z2GF/HVa2jXnqB6qLUm+0b/q3HC8O+s0qMghvxtmn5qI+b
-uqMunAZxPIV+Hg3Ay7VGUxVuslikY93qrifsLFbtZhaYd9fXV3vb6bSxsZdHO7pE
-YuqudVKOUjuAwxM+MPhD2ieZG1CsjpnleS4VRxwB7KhjacSR9TduZqnRch5jh8P0
-fdeSFStMPqsfahtZ86EebzQm2vt9nm8a7yjZzj7mz/OknCOT6P848orVNtKRjWjU
-UFxOUytjG6Xy4rAjTkqfiaSbxugQHtZ400yJtQiF40Nr8UnuMhNQSgxYfP8vUeoj
-aNkRCgpMnTNU4IcV6RIOtmhf2LDrAjzxNplZAHOcgrg+eYDnpQYqfbGCY6vLKHQG
-g7jXORtpO41Yb1YPMrSCiXJSjTXQpFdc5WnCReiI4CeXwsB4/vu/xdrR2Mr3lwIX
-du5nDW1Xx8IMZzXHbyQFEMAQdfW2CS0j3BqHWQGT9gRCP+nd1bHl+PsFO4QCvjHM
-3UcknJl5YH34FcI0aNluC/93GtCROVFNfAbRK/tmRZa0CIuWD9xqlCf8iVg4Cy22
-uOtG8jb2igZtUNuwy/eQoVE6F5uZ4xNrWeYHym3poHvW9NRZbWrIAZyHqE3ATdkm
-oh4jcOMpPp8UqUc5R3+RmXd0yuAS
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBYYWdiU0R6dzBjK3kvMFJl
+RHhhSjlRIDE0CittVHlqdjFTV3FqQW9LYXpNRVN0dU5DeWs3aS82YlU4emVmOFBl
+SDZGRGMKLS0tICtqSFZsZHRNc05WSEp6R1lteDdaMXR4M2pyQ2tqVDNRbGthK0t2
+YVI5UUkKofqhOrg0Kcs28HvEfwsZc/CJWYxh/C0q5BXnFr49bGey6KfRpaRMQQ+L
+JTMkmMnDpyFCm/VTsx/ENOw13VaE7LgOnP7RDTFkS2urWvsOCDG7DTn4pBbfpky2
+VRFq32zjMT7VELZjEFqXqHJj0zZrP3ct2W1+wKDAEFNxDmGWloUBJAd1PZFr67Zo
+azLshnHLVWoulN3tPp9/B74lDjNoKocomB/gWnZG2CLrWISsnQVxcwGC9W/5pMMf
+fncp+TlJ+5OLvnRx5CWtk6biFoVZaKo/2LpAWayM3WjPb8r1I1DZzfGeqiu1ouV2
+HTlxHqGjVXV4QJ1QTPRUapoeOdXWnopysmwS+yOFp15Z1KSb9EtCnxSdfhoixGCV
+EzxgWAwJTc2Y/JeKq1Yvl84nr1iCs+nSI1tkowNq5dv2Z1GkoUbuClV3pql8PT80
+muo8dwc6f2ylQN14KkokIUONqOQMr26eNIEC2vhGowMyoYKLhr7kBF/hQKaN+G7V
+mpxQ6dOebsTS+RjkEW2YzJY086PfduL4rD7DMarmbX4SuwO6fO7wnRgW5vTLZAtV
+tWww6xm+ef2Bt/ctan1LEUU38NvH4vbu/fRcW4qQeN7WtcJ6RjSx0zjeZQ0JkVx6
+wRTvqJI3ZaEFvXCMCLAq+PhVDNIjvmr65BpELvkgZilkd1BcxkgDKRFvE90CjMBb
+OjlC7/BKB2BO6th1Iix6lVxRPlwtM4gTa/VXR2pk7wewEHb4pjb/u5kT+7x2JcBi
+OyEvQx6lSNNm15yEt80FQOihcSRxK9VD4GAqLH/Bbw6EmJpBmjKZSqes8w11cQAM
+lU2rQoE1zYwS95oqoSKfhw6CSKGj13CwsQ3zJWqZYt75Zl6PAJMj9mI4yUBWMgh7
+Mj0YC8HxO090ALGsHWAfzr0c+/PspMHqmRSnJIQxATaBAcLz2s8xjvmAd8noAq/Z
+ofPEu67FS/70pPNxWWnS4s6RXfi0qMSqqdhPXVl0ifPOt38u0phwSLbrnLQI6Ezg
+SAgtn65pnG9fkY7i5yPlOgiyB4n9uCFlnYVeGoEEmX5mzOkfkFM2VKL2YWuH1DcR
++IVAa4/jP6kv/Wn/a7XXHtmVZ4fOFhfBuwVmqI6U37kS8ZQ3ILpwTUxAXr3zZnBF
+VjywobE6Lb3hMvVbWMPy8CnuJRlgBuiW6kYj/Whd3jxw9z+C50nAk9lG81TYAyhz
+ZAV9ha4C/pIFpxQ4RUoKDwvBM6bpLEX21xvAoe2zmghUhMALtdg9aMXl3rUgaXDr
+UetKDlge/ea3jnmWk5xG+oIcgLxkwVx6TgJU20NYzhRlWKUCLULlcLHyQucyENNc
+zkM2FfhxeiDo5YA/CvC+tTjkheVKOEOaXxNKILr7zKFufJRJ7IiEu/t1sYyt+nCf
+LNXKRV5QUhqR4jlli0a53zMvIGEvUKWaCUhiLEEY9BEY6QsCjFYxsSfo3tkF+K7K
+qk6S5zegzX6vVuAfPPb0/IxC69huYp6c1f0HjGD0xWNdxa14Uu5p/EAfs16b9yRp
+IAWugSxrPWmaMjMWPZ3pefnlRF1P6e8aRpyjsaJfwVu1X+EhOoQaDMb+RAsg/scQ
+B2NUtZGTlP+W4dt9zNnQCRWU7qzIxmpEkHXnc25bmot3DJ+xumdWoPWlmqfgwoF6
+8yX+HBJKD2OkEG2kzWItr9orOUgEI8kHkorBUOL54CD3XSWxxmDO/ct9RY9M7bM3
+c4U3Ohy0i2unWurTkvfXuuWSpul6VI8vHsDJGTKxqnS/WiOyphJljw592bFOyQk2
+LLnpv7ZVDv+4AkRPSHcv/ByIF/VkPEs8OkoB36bjYl2Bm+4ezjJyubBqZLXsn7xp
+AYBk27xmJVpGXVgZRlUxdESG7lSyQ/eWApxIfBpSNV38RSzA7cNBrMhbEI1NFCdl
+DAjkKe609Knhfgnrjovb2vycqgha
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -5906,16 +5920,43 @@ menu_network_tools() {
     done
 }
 
+menu_ui_theme() {
+    while true; do
+        menu_title "界面配色 · 当前: ${UI_COLOR_MODE:-auto}"
+        menu_option 1 "自动检测" "按终端 TERM 自动选择 256/16 色（默认）"
+        menu_option 2 "256 黑绿" "强制启用 256 色酸绿极客配色"
+        menu_option 3 "16 标准色" "兼容老旧终端的标准 ANSI 高亮配色"
+        menu_option 4 "无色模式" "关闭全部 ANSI 颜色"
+        menu_option 0 "返回"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) UI_COLOR_MODE="auto" ;;
+            2) UI_COLOR_MODE="256" ;;
+            3) UI_COLOR_MODE="16" ;;
+            4) UI_COLOR_MODE="off" ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入"; continue ;;
+        esac
+        mkdir -p "$CONF_DIR" 2>/dev/null || true
+        printf 'UI_COLOR_MODE="%s"\n' "$UI_COLOR_MODE" > "$UI_ENV_FILE"
+        init_colors
+        info "✅ 界面配色已切换为: ${UI_COLOR_MODE}"
+        return 0
+    done
+}
+
 menu_system_maint() {
     while true; do
         menu_title "系统维护"
         menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-2]: "
+        ask "请选择 [0-3]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
             1) update_self; pause; return 0 ;;
-            2) uninstall_all && exit 0; pause; return 0 ;;
+            2) menu_ui_theme; return 0 ;;
+            3) uninstall_all && exit 0; pause; return 0 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
