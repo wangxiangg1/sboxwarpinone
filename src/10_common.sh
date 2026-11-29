@@ -1,13 +1,27 @@
 # ------------------------------------------------------------------------------
 # 通用交互、系统识别与合法性校验
 # ------------------------------------------------------------------------------
-if [ -t 1 ]; then
-    _c256=0
-    case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
-    if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
-        _tc=$(tput colors 2>/dev/null || echo 0)
-        [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+UI_ENV_FILE="/etc/sing-box/ui.env"
+UI_COLOR_MODE="auto"
+[ -f "$UI_ENV_FILE" ] && . "$UI_ENV_FILE" 2>/dev/null || true
+
+init_colors() {
+    if [ ! -t 1 ] || [ "${UI_COLOR_MODE:-auto}" = "off" ]; then
+        C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
+        return 0
     fi
+    _c256=0
+    case "${UI_COLOR_MODE:-auto}" in
+        256) _c256=1 ;;
+        16)  _c256=0 ;;
+        *)
+            case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
+            if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
+                _tc=$(tput colors 2>/dev/null || echo 0)
+                [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+            fi
+            ;;
+    esac
     if [ "$_c256" -eq 1 ]; then
         C_G='\033[38;5;118m'
         C_W='\033[38;5;255m'
@@ -18,12 +32,12 @@ if [ -t 1 ]; then
         C_B='\033[38;5;118m'
         C_N='\033[0m'
     else
-        C_G='\033[92m'; C_W='\033[97m'; C_D='\033[37m'; C_L='\033[90m'
-        C_Y='\033[93m'; C_R='\033[91m'; C_B='\033[92m'; C_N='\033[0m'
+        C_G='\033[1;32m'; C_W='\033[1;37m'; C_D='\033[37m'; C_L='\033[2;37m'
+        C_Y='\033[1;33m'; C_R='\033[1;31m'; C_B='\033[1;32m'; C_N='\033[0m'
     fi
-else
-    C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
-fi
+}
+
+init_colors
 
 info() { printf "%b%s%b\n" "$C_G" "$*" "$C_N"; }
 warn() { printf "%b%s%b\n" "$C_Y" "$*" "$C_N"; }

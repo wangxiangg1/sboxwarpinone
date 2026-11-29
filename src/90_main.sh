@@ -196,16 +196,43 @@ menu_network_tools() {
     done
 }
 
+menu_ui_theme() {
+    while true; do
+        menu_title "界面配色 · 当前: ${UI_COLOR_MODE:-auto}"
+        menu_option 1 "自动检测" "按终端 TERM 自动选择 256/16 色（默认）"
+        menu_option 2 "256 黑绿" "强制启用 256 色酸绿极客配色"
+        menu_option 3 "16 标准色" "兼容老旧终端的标准 ANSI 高亮配色"
+        menu_option 4 "无色模式" "关闭全部 ANSI 颜色"
+        menu_option 0 "返回"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) UI_COLOR_MODE="auto" ;;
+            2) UI_COLOR_MODE="256" ;;
+            3) UI_COLOR_MODE="16" ;;
+            4) UI_COLOR_MODE="off" ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入"; continue ;;
+        esac
+        mkdir -p "$CONF_DIR" 2>/dev/null || true
+        printf 'UI_COLOR_MODE="%s"\n' "$UI_COLOR_MODE" > "$UI_ENV_FILE"
+        init_colors
+        info "✅ 界面配色已切换为: ${UI_COLOR_MODE}"
+        return 0
+    done
+}
+
 menu_system_maint() {
     while true; do
         menu_title "系统维护"
         menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-2]: "
+        ask "请选择 [0-3]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
             1) update_self; pause; return 0 ;;
-            2) uninstall_all && exit 0; pause; return 0 ;;
+            2) menu_ui_theme; return 0 ;;
+            3) uninstall_all && exit 0; pause; return 0 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
