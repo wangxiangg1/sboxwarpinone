@@ -39,14 +39,14 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.4"
+SCRIPT_VERSION="1.2.5"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
 SELF_NAME=$(basename "$0" 2>/dev/null)
 if [ "$SELF_NAME" = "sbox" ]; then
     case "$1" in
-        ""|menu|link|list|speed|warp) ;;
+        ""|menu|link|list|speed|warp|__post_update) ;;
         *)
             if [ -x "$CORE_BIN" ]; then
                 exec "$CORE_BIN" "$@"
@@ -127,9 +127,9 @@ menu_option() {
     _mo_title="$2"
     _mo_sub="${3:-}"
     if [ -n "$_mo_sub" ]; then
-        printf '  %b[%s]%b  %b%s%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
+        printf '  %b[%s]%b  %b%b%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
     else
-        printf '  %b[%s]%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
+        printf '  %b[%s]%b  %b%b%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
     fi
 }
 
@@ -5683,40 +5683,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBYYWdiU0R6dzBjK3kvMFJl
-RHhhSjlRIDE0CittVHlqdjFTV3FqQW9LYXpNRVN0dU5DeWs3aS82YlU4emVmOFBl
-SDZGRGMKLS0tICtqSFZsZHRNc05WSEp6R1lteDdaMXR4M2pyQ2tqVDNRbGthK0t2
-YVI5UUkKofqhOrg0Kcs28HvEfwsZc/CJWYxh/C0q5BXnFr49bGey6KfRpaRMQQ+L
-JTMkmMnDpyFCm/VTsx/ENOw13VaE7LgOnP7RDTFkS2urWvsOCDG7DTn4pBbfpky2
-VRFq32zjMT7VELZjEFqXqHJj0zZrP3ct2W1+wKDAEFNxDmGWloUBJAd1PZFr67Zo
-azLshnHLVWoulN3tPp9/B74lDjNoKocomB/gWnZG2CLrWISsnQVxcwGC9W/5pMMf
-fncp+TlJ+5OLvnRx5CWtk6biFoVZaKo/2LpAWayM3WjPb8r1I1DZzfGeqiu1ouV2
-HTlxHqGjVXV4QJ1QTPRUapoeOdXWnopysmwS+yOFp15Z1KSb9EtCnxSdfhoixGCV
-EzxgWAwJTc2Y/JeKq1Yvl84nr1iCs+nSI1tkowNq5dv2Z1GkoUbuClV3pql8PT80
-muo8dwc6f2ylQN14KkokIUONqOQMr26eNIEC2vhGowMyoYKLhr7kBF/hQKaN+G7V
-mpxQ6dOebsTS+RjkEW2YzJY086PfduL4rD7DMarmbX4SuwO6fO7wnRgW5vTLZAtV
-tWww6xm+ef2Bt/ctan1LEUU38NvH4vbu/fRcW4qQeN7WtcJ6RjSx0zjeZQ0JkVx6
-wRTvqJI3ZaEFvXCMCLAq+PhVDNIjvmr65BpELvkgZilkd1BcxkgDKRFvE90CjMBb
-OjlC7/BKB2BO6th1Iix6lVxRPlwtM4gTa/VXR2pk7wewEHb4pjb/u5kT+7x2JcBi
-OyEvQx6lSNNm15yEt80FQOihcSRxK9VD4GAqLH/Bbw6EmJpBmjKZSqes8w11cQAM
-lU2rQoE1zYwS95oqoSKfhw6CSKGj13CwsQ3zJWqZYt75Zl6PAJMj9mI4yUBWMgh7
-Mj0YC8HxO090ALGsHWAfzr0c+/PspMHqmRSnJIQxATaBAcLz2s8xjvmAd8noAq/Z
-ofPEu67FS/70pPNxWWnS4s6RXfi0qMSqqdhPXVl0ifPOt38u0phwSLbrnLQI6Ezg
-SAgtn65pnG9fkY7i5yPlOgiyB4n9uCFlnYVeGoEEmX5mzOkfkFM2VKL2YWuH1DcR
-+IVAa4/jP6kv/Wn/a7XXHtmVZ4fOFhfBuwVmqI6U37kS8ZQ3ILpwTUxAXr3zZnBF
-VjywobE6Lb3hMvVbWMPy8CnuJRlgBuiW6kYj/Whd3jxw9z+C50nAk9lG81TYAyhz
-ZAV9ha4C/pIFpxQ4RUoKDwvBM6bpLEX21xvAoe2zmghUhMALtdg9aMXl3rUgaXDr
-UetKDlge/ea3jnmWk5xG+oIcgLxkwVx6TgJU20NYzhRlWKUCLULlcLHyQucyENNc
-zkM2FfhxeiDo5YA/CvC+tTjkheVKOEOaXxNKILr7zKFufJRJ7IiEu/t1sYyt+nCf
-LNXKRV5QUhqR4jlli0a53zMvIGEvUKWaCUhiLEEY9BEY6QsCjFYxsSfo3tkF+K7K
-qk6S5zegzX6vVuAfPPb0/IxC69huYp6c1f0HjGD0xWNdxa14Uu5p/EAfs16b9yRp
-IAWugSxrPWmaMjMWPZ3pefnlRF1P6e8aRpyjsaJfwVu1X+EhOoQaDMb+RAsg/scQ
-B2NUtZGTlP+W4dt9zNnQCRWU7qzIxmpEkHXnc25bmot3DJ+xumdWoPWlmqfgwoF6
-8yX+HBJKD2OkEG2kzWItr9orOUgEI8kHkorBUOL54CD3XSWxxmDO/ct9RY9M7bM3
-c4U3Ohy0i2unWurTkvfXuuWSpul6VI8vHsDJGTKxqnS/WiOyphJljw592bFOyQk2
-LLnpv7ZVDv+4AkRPSHcv/ByIF/VkPEs8OkoB36bjYl2Bm+4ezjJyubBqZLXsn7xp
-AYBk27xmJVpGXVgZRlUxdESG7lSyQ/eWApxIfBpSNV38RSzA7cNBrMhbEI1NFCdl
-DAjkKe609Knhfgnrjovb2vycqgha
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBwd3pVVG0zNGdKb2UzdWN5
+dmkvVGt3IDE0CkQ4aDRMQStBSk5qOFhWeGJsL2lEU3dVUy95QnhJV1pHeVNxbzRm
+VjN6R1kKLS0tIHkyRUs2NUdkOXJ3emsyOGFIY1NxaWI5RHppK2pWU2FIZVVDWTBG
+aE5KZU0K/XSXfY3cTaFjy9UACpEcqbd+MGRvyQv/Qh/qkbfpyD+d13ygwoNyM3Cz
+sWOlINIRnYdU+zUOLx8T17hRwqKJIlSUas5jX10tyw+RHCg+HH05RoREsHClOQ+0
+HKYfiKu/v9gs/4+RminQy3L83M+Q6orgVg5eqrEJIVTDHjD8JvymJI6tXMoVyXDY
+xe00zUxqGboMe7AuLrIO43WOamBbP9PBQvidGW7FppdDaJKXV+20Q5ZY4vDPmUPn
+quLuhSmxDizqgr8pozPn0mob+GPA+uWceczQBFHpnWDkgrewt05eipPp6MjntBCw
+Puvk5y09QL23vjZVQHj0sKSZv9vyaK9RlwNIyqzqTz5P0R24g3Cy7OGsRE8I4x7A
+N/PCTqnvGryQpMxls7rRcMkME8ckyfjHsTiN+LAaMbFCwEEkTQFch8zpwvpukIOD
+t/G9gNz+HtLlMGsNMyeqCREIzN0x7gCBdXRrqYfNMqlVeGV52xnkIktJ3pxCqrsS
+v6j/aqk2uRorFJfGBXf2ELR0jrIziPv9+8Q+Lx7Ob6uvRvHdK7WEUxtRiOTZizpd
+T/6i+el0hkmLlGLCfy131nf4CRWeL/kekBlflwiYv6lOo1F57Ak92i7c9k7dBQN4
+cgmxxerZC3nzhbcFmlozbs+CmJBDaDzS5ILVI7ds/xZPw2bk8Jt9hbTnItHE7mmS
+0l9PjnaQPGHgAbQry0LnDC3J3gi12H+B1iOzULTSDNfH+hNZvKdB6jZVUQy2ndTe
+93E5cTZ5EjZJE+JVC0auay3X9UnVALTzkDHzpCrNiSkSh+5i4xohTi2ymcT/Ot6v
+FLz/7dDG801/WZw2Q/582Y0WEO5GNvvscvAN8bFDC3+QzgArw6ROx8jT5ZH9x4MC
+SyvONPscru4N7eS/TonOLRMQ4xfcRJL3AmGXZxmwAyaCG9oKzd7bxN3M+SOADyjo
+Oo9OCA3KfmfDNu44Z/bepOEvw3B7JJ5fv6j5nK/+Sx8LTiOqV479FSRbGrPBrpuR
+swCj7mm+qQ9qLi17dr0ghaHryK/GloKbgRvRxBUlHAn+76p3wK8CPPCjCew5YAmC
+tM/jc20cHpYirwc5Lk7hrz/2TdftbbpNji7DRng4nBRBWvwvYNbIAjjA1vwc2kV+
+w+9ow/AZDRbJlHwt7h3lVjW9SBFwNIxBf998npmyvOmajhXNyD6L7jFn2F1BIv+1
+FmyaRKsSY28VHb3bcyJRWhaoPkgYGyTnGbOvp7sUkFArD7qKE8ZlP7SAub+Zd0Sg
+5EXHFRJNUpi77+swgNWHmP6B+na5BHwz736lNc3hJZ/EXqG7heiPZugWE7NBKveu
++kHTUKCKWddw5l+YGE2Yn+EtXuuG+gIs5aGMw6fWWWbf9Z9ayJIGl2o1ecaiCSLO
+J5+NwH/g99eTB2T4mOCERx+CoB2/UibaUd1bcesRUBgDehiaJ1cE2abTw2a0srjF
+MQtsPZmn6Vs+p71jgtxDZ2drcHyP74RPg5MdLw9S0SFZieFjeroPxF2qx8yqkdHY
+JKukzkc0BzIaX8gRSGcKxSmZzfuESOjN8LXk7T9j9bN2lGx0oKUsnNdGdg+IkaA3
+7/CK9KXw9FvVaDFSY/otL2EWQxjr+L6gR/GLoVc1p0kwBWeOZTtv/RH8YZ0TM7yr
+qM/XtWev2HqX6ZGMFAqgxUzPp0KPIZVAs7Pss2/kDJkbu/J1yrbN/1cIk2iMLsBb
+sgA0GTExZfWPlj+cP6giR9Ifqib28V1KMHOxUqP+r0uKPpo5fuXI5OIagwJyGiiz
+VKQIIGKFU4VZOgBRg2T+bBnqvHo5bHGjEjMipH9EiJMCGY+N7banaCUBu8bMKvoE
+J5msEGBUAQA/bACDwqw1UXoyWvSqxeInfk94y/6XMtrlnCFWTftbvbGjSBvaA5fe
+jg/ikoozMDs5xW10FQNzuCc/Cl/Q
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
