@@ -58,6 +58,9 @@ repair_autostart() {
             ;;
     esac
     restart_and_check
+    if check_and_migrate_services; then
+        printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+    fi
 }
 
 uninstall_all() {
@@ -97,7 +100,7 @@ uninstall_all() {
 }
 
 update_self() {
-    _url="${GH_PROXY:-}https://raw.githubusercontent.com/wangxiangg1/sboxwarpinone/main/sbox.sh"
+    _url="${GH_PROXY:-}https://raw.githubusercontent.com/wangxiangg1/sboxwarpinone/main/sbox.sh?t=$(date +%s)"
     _tmp="/tmp/sbox.sh.new.$$"
     info "⬇️  正在拉取最新管理脚本: $_url"
     if ! curl -fsSL --connect-timeout 10 --max-time 30 "$_url" -o "$_tmp"; then
@@ -231,16 +234,14 @@ menu_system_maint() {
     while true; do
         menu_title "系统维护"
         menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "同步模板" "检查并同步服务模板与日志轮转"
-        menu_option 3 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
-        menu_option 4 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-4]: "
+        ask "请选择 [0-3]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
             1) update_self; pause; return 0 ;;
-            2) check_and_migrate_services; printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true; pause; return 0 ;;
-            3) menu_ui_theme; return 0 ;;
-            4) uninstall_all && exit 0; pause; return 0 ;;
+            2) menu_ui_theme; return 0 ;;
+            3) uninstall_all && exit 0; pause; return 0 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -249,13 +250,14 @@ menu_system_maint() {
 
 _auto_migrate_on_upgrade() {
     [ -t 0 ] || return 0
-    [ -d "$CONF_DIR" ] || return 0
+    [ -f "$CONF_FILE" ] || return 0
     _mig_file="${CONF_DIR}/.migrated_ver"
     _mig_cur=""
     [ -f "$_mig_file" ] && _mig_cur=$(tr -d ' \t\r\n' < "$_mig_file" 2>/dev/null || true)
     if [ "$_mig_cur" != "$SCRIPT_VERSION" ]; then
-        check_and_migrate_services
-        printf '%s\n' "$SCRIPT_VERSION" > "$_mig_file" 2>/dev/null || true
+        if check_and_migrate_services; then
+            printf '%s\n' "$SCRIPT_VERSION" > "$_mig_file" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -382,8 +384,9 @@ if is_installed; then
         speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
         __post_update)
-            check_and_migrate_services
-            printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+            if check_and_migrate_services; then
+                printf '%s\n' "$SCRIPT_VERSION" > "${CONF_DIR}/.migrated_ver" 2>/dev/null || true
+            fi
             pause
             main_menu
             ;;

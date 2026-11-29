@@ -481,6 +481,7 @@ check_and_migrate_services() {
     esac
 
     _cm_diffs=""
+    _cm_err=0
     _cm_need_sb=0
     _cm_need_sb_restart=0
     _cm_need_uq=0
@@ -613,18 +614,18 @@ check_and_migrate_services() {
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
             info "ℹ️ 已跳过服务模板同步"
-            return 0
+            return 1
             ;;
     esac
 
     if [ "$_cm_need_sb" -eq 1 ]; then
         info "🔄 正在同步 sing-box 服务模板..."
-        write_service
+        write_service || _cm_err=1
         _cm_need_sb_restart=1
     fi
     if [ "$_cm_need_lr" -eq 1 ]; then
         info "🔄 正在部署 OpenRC 每小时日志轮转..."
-        _openrc_install_logrotate
+        _openrc_install_logrotate || _cm_err=1
     fi
     if [ "$_cm_need_ut" -eq 1 ]; then
         info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
@@ -637,35 +638,37 @@ check_and_migrate_services() {
         else
             rm -f "$_cm_ut_tmp"
             warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            _cm_err=1
         fi
     fi
     if [ "$_cm_need_sb_restart" -eq 1 ]; then
-        restart_and_check || true
+        restart_and_check || _cm_err=1
     fi
     if [ "$_cm_need_uq" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque 服务模板..."
-        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main"
+        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main" || _cm_err=1
     fi
     if [ "$_cm_need_ub" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque-backup 服务模板..."
-        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak" || _cm_err=1
     fi
     if [ "$_cm_need_wd" -eq 1 ]; then
         info "🔄 正在同步 ${MASQUE_WATCHDOG_SVC} 防假死守护..."
-        masque_write_watchdog_script || true
-        masque_write_watchdog_service
+        masque_write_watchdog_script || _cm_err=1
+        masque_write_watchdog_service || _cm_err=1
         if [ "$INIT" = "systemd" ]; then
             systemctl daemon-reload >/dev/null 2>&1 || true
             systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             if ! warp_is_paused; then
-                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || _cm_err=1
             fi
         elif [ "$INIT" = "openrc" ]; then
             rc-update add "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
             if ! warp_is_paused; then
-                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || true
+                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || _cm_err=1
             fi
         fi
     fi
-    info "✅ 服务模板同步完成"
+    [ "$_cm_err" -eq 0 ] && info "✅ 服务模板同步完成" || warn "⚠️ 部分服务模板同步未完全成功，请稍后重试"
+    return "$_cm_err"
 }
