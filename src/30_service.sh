@@ -118,6 +118,7 @@ rc-service sing-box status >/dev/null 2>&1 || rc-service sing-box restart
 EOF
             chmod +x /etc/local.d/sing-box.start
             rc-update add local default >/dev/null 2>&1
+            _openrc_install_logrotate
             ;;
         *)
             warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox -> [4] 服务与核心 启动）"
@@ -369,6 +370,38 @@ install_self() {
     ln -sf "$MENU_BIN" "$SLINK_BIN" 2>/dev/null || true
 }
 
+_openrc_logrotate_ver() {
+    printf '1\n'
+}
+
+_openrc_install_logrotate() {
+    mkdir -p /etc/periodic/hourly
+    _lr_ver=$(_openrc_logrotate_ver)
+    cat > /etc/periodic/hourly/sbox-logrotate <<EOF
+#!/bin/sh
+# SBOX_LOGROTATE_VER=${_lr_ver}
+for _f in /var/log/sing-box.log /var/log/sbox-warp.log; do
+    [ -f "\$_f" ] || continue
+    _sz=\$(wc -c < "\$_f" 2>/dev/null || echo 0)
+    case "\$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+    if [ "\$_sz" -gt 5242880 ]; then
+        _tmp="\${_f}.rot.\$\$"
+        if tail -n 500 "\$_f" > "\$_tmp" 2>/dev/null; then
+            cat "\$_tmp" > "\$_f" 2>/dev/null || true
+        fi
+        rm -f "\$_tmp"
+    fi
+done
+EOF
+    chmod +x /etc/periodic/hourly/sbox-logrotate
+    if command -v rc-service >/dev/null 2>&1; then
+        rc-update show default 2>/dev/null | grep -qw crond || rc-update add crond default >/dev/null 2>&1 || true
+        if ! rc-service crond status >/dev/null 2>&1; then
+            rc-service crond start >/dev/null 2>&1 || warn "⚠️ OpenRC crond 未运行且自动拉起失败，请手动执行 rc-service crond start 以启用每小时日志轮转"
+        fi
+    fi
+}
+
 _svc_file_path() {
     case "$INIT" in
         systemd) printf '/etc/systemd/system/%s.service\n' "$1" ;;
@@ -449,8 +482,12 @@ check_and_migrate_services() {
 
     _cm_diffs=""
     _cm_need_sb=0
+    _cm_need_sb_restart=0
     _cm_need_uq=0
     _cm_need_ub=0
+    _cm_need_wd=0
+    _cm_need_lr=0
+    _cm_need_ut=0
 
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
@@ -468,6 +505,20 @@ check_and_migrate_services() {
         if [ "$INIT" = "openrc" ] && { [ ! -x /etc/local.d/sing-box.start ] || ! _svc_is_enabled "local"; }; then
             _cm_diffs="${_cm_diffs}  - sing-box local 守护自启: 缺失 -> 已补全\n"
             _cm_need_sb=1
+        fi
+    fi
+
+    # 1b. OpenRC 每小时日志轮转任务检查
+    if [ "$INIT" = "openrc" ]; then
+        _cm_lr_exp=$(_openrc_logrotate_ver)
+        _cm_lr_cur=""
+        [ -f /etc/periodic/hourly/sbox-logrotate ] && _cm_lr_cur=$(sed -n 's/^# SBOX_LOGROTATE_VER=//p' /etc/periodic/hourly/sbox-logrotate 2>/dev/null | head -n1 | tr -d ' \r\n')
+        if [ ! -x /etc/periodic/hourly/sbox-logrotate ] || [ "$_cm_lr_cur" != "$_cm_lr_exp" ]; then
+            _cm_diffs="${_cm_diffs}  - OpenRC 每小时日志轮转: 缺失或旧版 -> 已部署\n"
+            _cm_need_lr=1
+        elif ! rc-update show default 2>/dev/null | grep -qw crond || ! rc-service crond status >/dev/null 2>&1; then
+            _cm_diffs="${_cm_diffs}  - OpenRC crond 定时服务: 未启用或未运行 -> 已启用并拉起\n"
+            _cm_need_lr=1
         fi
     fi
 
@@ -529,6 +580,25 @@ check_and_migrate_services() {
                     fi
                 fi
             fi
+
+            # 2b. 检查 MASQUE Watchdog 脚本与服务模板
+            _cm_wd_file=$(_svc_file_path "$MASQUE_WATCHDOG_SVC")
+            _cm_wd_cur_ver=""
+            [ -f "$MASQUE_WATCHDOG_BIN" ] && _cm_wd_cur_ver=$(sed -n 's/^# SBOX_WATCHDOG_VER=//p' "$MASQUE_WATCHDOG_BIN" 2>/dev/null | head -n1 | tr -d ' \r\n')
+            if [ ! -x "$MASQUE_WATCHDOG_BIN" ] || [ "$_cm_wd_cur_ver" != "$MASQUE_WATCHDOG_VER" ] || [ ! -f "$_cm_wd_file" ] || ! _svc_is_enabled "$MASQUE_WATCHDOG_SVC"; then
+                _cm_diffs="${_cm_diffs}  - ${MASQUE_WATCHDOG_SVC} 防假死守护: 缺失或旧版 -> 已部署并启用\n"
+                _cm_need_wd=1
+            fi
+
+            # 2c. 检查 MASQUE dual 模式 config.json 中旧 urltest 参数 (interval=2m / tolerance=80)
+            if [ "$MASQUE_ARCH" = "dual" ] && [ -f "$CONF_FILE" ]; then
+                _cm_ut_iv=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .interval // empty' "$CONF_FILE" 2>/dev/null || true)
+                _cm_ut_tol=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .tolerance // empty' "$CONF_FILE" 2>/dev/null || true)
+                if [ "$_cm_ut_iv" = "2m" ] || [ "$_cm_ut_tol" = "80" ]; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE dual urltest: interval=${_cm_ut_iv:-未知}, tolerance=${_cm_ut_tol:-未知} -> 1m, 10\n"
+                    _cm_need_ut=1
+                fi
+            fi
         fi
     fi
 
@@ -548,8 +618,28 @@ check_and_migrate_services() {
     esac
 
     if [ "$_cm_need_sb" -eq 1 ]; then
-        info "🔄 正在同步 sing-box 服务模板并重启..."
+        info "🔄 正在同步 sing-box 服务模板..."
         write_service
+        _cm_need_sb_restart=1
+    fi
+    if [ "$_cm_need_lr" -eq 1 ]; then
+        info "🔄 正在部署 OpenRC 每小时日志轮转..."
+        _openrc_install_logrotate
+    fi
+    if [ "$_cm_need_ut" -eq 1 ]; then
+        info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
+        _cm_ut_tmp="${CONF_DIR}/config.ut.mig.$$"
+        if jq '(.outbounds[] | select(.tag == "sbox-warp-auto")) |= (.interval = "1m" | .tolerance = 10)' "$CONF_FILE" > "$_cm_ut_tmp" 2>/dev/null \
+            && "$CORE_BIN" check -c "$_cm_ut_tmp" >/dev/null 2>&1; then
+            mv -f "$_cm_ut_tmp" "$CONF_FILE"
+            chmod 600 "$CONF_FILE" 2>/dev/null || true
+            _cm_need_sb_restart=1
+        else
+            rm -f "$_cm_ut_tmp"
+            warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+        fi
+    fi
+    if [ "$_cm_need_sb_restart" -eq 1 ]; then
         restart_and_check || true
     fi
     if [ "$_cm_need_uq" -eq 1 ]; then
@@ -559,6 +649,23 @@ check_and_migrate_services() {
     if [ "$_cm_need_ub" -eq 1 ]; then
         info "🔄 正在同步 sbox-usque-backup 服务模板..."
         _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+    fi
+    if [ "$_cm_need_wd" -eq 1 ]; then
+        info "🔄 正在同步 ${MASQUE_WATCHDOG_SVC} 防假死守护..."
+        masque_write_watchdog_script || true
+        masque_write_watchdog_service
+        if [ "$INIT" = "systemd" ]; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                systemctl restart "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
+            fi
+        elif [ "$INIT" = "openrc" ]; then
+            rc-update add "$MASQUE_WATCHDOG_SVC" default >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                rc-service "$MASQUE_WATCHDOG_SVC" restart >/dev/null 2>&1 || true
+            fi
+        fi
     fi
     info "✅ 服务模板同步完成"
 }

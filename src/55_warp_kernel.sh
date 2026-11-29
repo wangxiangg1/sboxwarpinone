@@ -499,6 +499,38 @@ warp_query_active_lane() {
     esac
 }
 
+warp_clash_api_get() {
+    [ -f "$CONF_FILE" ] || return 1
+    _wc_path="$1"
+    _wc_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_wc_ctrl" ] || return 1
+    case "$_wc_ctrl" in
+        :*) _wc_ctrl="127.0.0.1${_wc_ctrl}" ;;
+        0.0.0.0:*) _wc_ctrl="127.0.0.1:${_wc_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _wc_ctrl="127.0.0.1:${_wc_ctrl#\[::\]:}" ;;
+    esac
+    _wc_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    if [ -n "$_wc_secret" ]; then
+        curl -fsS --connect-timeout 1 --max-time 1 \
+            -H "Authorization: Bearer ${_wc_secret}" \
+            "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
+    else
+        curl -fsS --connect-timeout 1 --max-time 1 \
+            "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
+    fi
+}
+
+warp_query_outbound_delay() {
+    _wd_resp=$(warp_clash_api_get "/proxies/${1}") || return 1
+    [ -n "$_wd_resp" ] || return 1
+    _wd_ms=$(printf '%s' "$_wd_resp" | jq -r '[.history[]?.delay // empty] | map(select(type == "number" and . > 0)) | last // empty' 2>/dev/null || true)
+    case "$_wd_ms" in
+        ''|*[!0-9]*) return 0 ;;
+        0) return 0 ;;
+        *) printf '%s\n' "$_wd_ms" ;;
+    esac
+}
+
 warp_show_channel_summary() {
     if command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env

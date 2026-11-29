@@ -50,9 +50,11 @@ repair_autostart() {
                 info "systemd 自启状态: sbox-usque=$(systemctl is-enabled sbox-usque.service 2>/dev/null)"
             [ -f /etc/systemd/system/sbox-usque-backup.service ] && \
                 info "systemd 自启状态: sbox-usque-backup=$(systemctl is-enabled sbox-usque-backup.service 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque-watchdog.service ] && \
+                info "systemd 自启状态: sbox-usque-watchdog=$(systemctl is-enabled sbox-usque-watchdog.service 2>/dev/null)"
             ;;
         openrc)
-            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque'
+            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque|crond'
             ;;
     esac
     restart_and_check
@@ -68,8 +70,8 @@ uninstall_all() {
     case "$INIT" in
         systemd)
             systemctl disable --now sbox-warp-keepalive.service >/dev/null 2>&1 || true
-            systemctl disable --now sbox-usque.service sbox-usque-backup.service >/dev/null 2>&1 || true
-            rm -f /etc/systemd/system/sbox-warp-keepalive.service /etc/systemd/system/sbox-usque.service /etc/systemd/system/sbox-usque-backup.service
+            systemctl disable --now sbox-usque.service sbox-usque-backup.service sbox-usque-watchdog.service >/dev/null 2>&1 || true
+            rm -f /etc/systemd/system/sbox-warp-keepalive.service /etc/systemd/system/sbox-usque.service /etc/systemd/system/sbox-usque-backup.service /etc/systemd/system/sbox-usque-watchdog.service
             rm -f /etc/systemd/system/sing-box.service.d/10-sbox-warp.conf
             rmdir /etc/systemd/system/sing-box.service.d 2>/dev/null || true
             systemctl disable sing-box >/dev/null 2>&1 || true
@@ -81,14 +83,15 @@ uninstall_all() {
             rc-update del sbox-warp-keepalive default >/dev/null 2>&1 || true
             rc-update del sbox-usque default >/dev/null 2>&1 || true
             rc-update del sbox-usque-backup default >/dev/null 2>&1 || true
-            rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start /etc/init.d/sbox-warp-keepalive /etc/init.d/sbox-usque /etc/init.d/sbox-usque-backup
+            rc-update del sbox-usque-watchdog default >/dev/null 2>&1 || true
+            rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start /etc/init.d/sbox-warp-keepalive /etc/init.d/sbox-usque /etc/init.d/sbox-usque-backup /etc/init.d/sbox-usque-watchdog /etc/periodic/hourly/sbox-logrotate
             ;;
         *)
             pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
             ;;
     esac
     rm -rf "$CONF_DIR"
-    rm -f "$CORE_BIN" "$SLINK_BIN" "$LOG_FILE" "$MENU_BIN"
+    rm -f "$CORE_BIN" "$SLINK_BIN" "$LOG_FILE" "$MENU_BIN" /usr/local/bin/sbox-usque-watchdog
     info "✅ 已卸载完成（配置备份: /root/singbox-config-backup.json）"
     return 0
 }
