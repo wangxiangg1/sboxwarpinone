@@ -34,9 +34,26 @@ update_core() {
 repair_autostart() {
     write_service
     install_self
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_install_services >/dev/null 2>&1; then
+            masque_install_services || true
+            if ! warp_is_paused && command -v masque_service_action >/dev/null 2>&1; then
+                masque_service_action start || true
+            fi
+        fi
+    fi
     case "$INIT" in
-        systemd) info "systemd 自启状态: $(systemctl is-enabled sing-box 2>/dev/null)" ;;
-        openrc)  rc-update show default 2>/dev/null | grep -E 'sing-box|local' ;;
+        systemd)
+            info "systemd 自启状态: sing-box=$(systemctl is-enabled sing-box 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque.service ] && \
+                info "systemd 自启状态: sbox-usque=$(systemctl is-enabled sbox-usque.service 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque-backup.service ] && \
+                info "systemd 自启状态: sbox-usque-backup=$(systemctl is-enabled sbox-usque-backup.service 2>/dev/null)"
+            ;;
+        openrc)
+            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque'
+            ;;
     esac
     restart_and_check
 }
@@ -158,7 +175,7 @@ main_menu() {
             9) repair_autostart; pause ;;
             10) run_warp_setup; warp_invalidate_exit_ip_cache ;;
             11) cf_speedtest; pause ;;
-            12) detect_ip; warp_invalidate_exit_ip_cache ;;
+            12) detect_ip force; warp_invalidate_exit_ip_cache ;;
             13) uninstall_all && exit 0; pause ;;
             14) update_self; pause ;;
             0|q|Q) exit 0 ;;

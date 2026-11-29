@@ -663,7 +663,19 @@ masque_build_singbox_config() {
 # 输出格式: "<v4_ip>|<v6_ip>|<warp_state>"
 masque_probe_port() {
     _mq_p="$1"
-    _mq_t4=$(curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 4 --max-time 6 "$MASQUE_TRACE_V4" 2>/dev/null || true)
+    _mq_ptmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-p.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-p.%s' "$$")
+    mkdir -p "$_mq_ptmp" 2>/dev/null || true
+    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V4" > "${_mq_ptmp}/v4" 2>/dev/null || true) &
+    _mq_p4=$!
+    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V6" > "${_mq_ptmp}/v6" 2>/dev/null || true) &
+    _mq_p6=$!
+    wait "$_mq_p4" 2>/dev/null || true
+    wait "$_mq_p6" 2>/dev/null || true
+
+    _mq_t4=$(cat "${_mq_ptmp}/v4" 2>/dev/null || true)
+    _mq_t6=$(cat "${_mq_ptmp}/v6" 2>/dev/null || true)
+    rm -rf "$_mq_ptmp"
+
     _mq_v4=""
     _mq_w4=""
     if [ -n "$_mq_t4" ]; then
@@ -671,7 +683,6 @@ masque_probe_port() {
         _mq_w4=$(printf '%s\n' "$_mq_t4" | sed -n 's/^warp=//p' | head -n 1)
     fi
 
-    _mq_t6=$(curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 4 --max-time 6 "$MASQUE_TRACE_V6" 2>/dev/null || true)
     _mq_v6=""
     _mq_w6=""
     if [ -n "$_mq_t6" ]; then
@@ -692,6 +703,20 @@ masque_collect_exit_cache() {
     case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
     if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
         return 0
+    fi
+    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
+    if [ -s "$_mq_disk_cache" ]; then
+        _mq_dc_at=$(sed -n '1p' "$_mq_disk_cache" 2>/dev/null || echo 0)
+        _mq_dc_arch=$(sed -n '2p' "$_mq_disk_cache" 2>/dev/null || true)
+        case "$_mq_dc_at" in ''|*[!0-9]*) _mq_dc_at=0 ;; esac
+        if [ "$_mq_dc_at" -gt 0 ] && [ $((_mq_now - _mq_dc_at)) -lt 120 ] && [ "$_mq_dc_arch" = "$MASQUE_ARCH" ]; then
+            MASQUE_EXIT_CACHE_MAIN=$(sed -n '3p' "$_mq_disk_cache" 2>/dev/null || true)
+            MASQUE_EXIT_CACHE_BACKUP=$(sed -n '4p' "$_mq_disk_cache" 2>/dev/null || true)
+            if [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+                MASQUE_EXIT_CACHE_AT="$_mq_dc_at"
+                return 0
+            fi
+        fi
     fi
     _mq_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-ip.XXXXXX") || return 1
     if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
@@ -715,6 +740,10 @@ masque_collect_exit_cache() {
     fi
     rm -rf "$_mq_tmpdir"
     MASQUE_EXIT_CACHE_AT="$_mq_now"
+    {
+        printf '%s\n%s\n%s\n%s\n' "$_mq_now" "$MASQUE_ARCH" "$MASQUE_EXIT_CACHE_MAIN" "$MASQUE_EXIT_CACHE_BACKUP"
+    } > "$_mq_disk_cache" 2>/dev/null || true
+    chmod 600 "$_mq_disk_cache" 2>/dev/null || true
 }
 
 masque_sbox_ipv6_exit() {

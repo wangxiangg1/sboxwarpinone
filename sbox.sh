@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.1"
+SCRIPT_VERSION="1.2.2"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -156,8 +156,17 @@ install_deps() {
     install_pkg curl unzip ca-certificates
 }
 
+is_valid_ipv4() {
+    printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+    printf '%s' "$1" | awk -F. '($1<=255 && $2<=255 && $3<=255 && $4<=255){ok=1} END{exit !ok}'
+}
+
+is_valid_ipv6() {
+    printf '%s' "$1" | grep -Eq '^[0-9a-fA-F:]+$' && printf '%s' "$1" | grep -q ':.*:'
+}
+
 is_ip() {
-    printf '%s' "$1" | grep -Eq '^[0-9a-fA-F:.]+$' && printf '%s' "$1" | grep -q '[.:]'
+    is_valid_ipv4 "$1" || is_valid_ipv6 "$1"
 }
 
 is_public_ipv4() {
@@ -180,19 +189,33 @@ _cf_trace_stack() {
     _stk="$1"
     _iface="${2:-}"
     if [ -n "$_iface" ]; then
-        _raw=$(curl -s "-${_stk}" --max-time 4 --interface "$_iface" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+        _raw=$(curl -s "-${_stk}" --noproxy '*' --connect-timeout 2 --max-time 3 --interface "$_iface" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
     else
-        _raw=$(curl -s "-${_stk}" --max-time 4 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+        _raw=$(curl -s "-${_stk}" --noproxy '*' --connect-timeout 2 --max-time 3 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
     fi
-    _ip=$(printf '%s\n' "$_raw" | awk -F= '/^ip=/{print $2; exit}' | tr -d ' \r\n')
-    _wp=$(printf '%s\n' "$_raw" | awk -F= '/^warp=/{print $2; exit}' | tr -d ' \r\n')
-    if ! is_ip "$_ip" && [ -z "$_iface" ]; then
-        _ip=$(curl -s "-${_stk}" --max-time 3 https://api.ip.sb/ip 2>/dev/null || curl -s "-${_stk}" --max-time 3 https://ifconfig.me 2>/dev/null || true)
-        _ip=$(printf '%s' "$_ip" | tr -d ' \r\n')
-        is_ip "$_ip" || _ip=""
+    _ip=$(printf '%s\n' "$_raw" | awk -F= '/^ip=/{print $2; exit}' | tr -d ' \t\r\n')
+    _wp=$(printf '%s\n' "$_raw" | awk -F= '/^warp=/{print $2; exit}' | tr -d ' \t\r\n')
+    if [ "$_stk" = "4" ]; then
+        is_valid_ipv4 "$_ip" || _ip=""
+    else
+        is_valid_ipv6 "$_ip" || _ip=""
+    fi
+    if [ -z "$_ip" ] && [ -z "$_iface" ]; then
+        if [ "$_stk" = "4" ]; then
+            _ip_urls="https://checkip.amazonaws.com https://api.ipify.org https://ipinfo.io/ip https://ident.me https://icanhazip.com https://api.ip.sb/ip"
+        else
+            _ip_urls="https://api6.ipify.org https://ident.me https://icanhazip.com https://api.ip.sb/ip"
+        fi
+        for _u in $_ip_urls; do
+            _cand_ip=$(curl -s "-${_stk}" --noproxy '*' --connect-timeout 2 --max-time 3 "$_u" 2>/dev/null | tr -d ' \t\r\n' || true)
+            if { [ "$_stk" = "4" ] && is_valid_ipv4 "$_cand_ip"; } || { [ "$_stk" = "6" ] && is_valid_ipv6 "$_cand_ip"; }; then
+                _ip="$_cand_ip"
+                break
+            fi
+        done
         _wp="off"
     fi
-    is_ip "$_ip" || { echo "|"; return 1; }
+    [ -n "$_ip" ] || { echo "|"; return 1; }
     printf '%s|%s\n' "$_ip" "${_wp:-off}"
 }
 
@@ -218,6 +241,13 @@ _phys_iface_and_ip() {
 
 _detect_one_stack() {
     _stk="$1"
+    if command -v ip >/dev/null 2>&1; then
+        if [ -z "$(ip "-${_stk}" route show default 2>/dev/null | head -n1)" ] && \
+           [ -z "$(ip "-${_stk}" route show table main default 2>/dev/null | head -n1)" ]; then
+            printf '|\n'
+            return 0
+        fi
+    fi
     _tr=$(_cf_trace_stack "$_stk" || true)
     _def_ip="${_tr%%|*}"
     _def_wp="${_tr#*|}"
@@ -260,6 +290,21 @@ _detect_one_stack() {
 }
 
 detect_ip() {
+    _ip_force="${1:-}"
+    _ip_cache="/tmp/.sbox_ip_cache"
+    _ip_now=$(date +%s)
+    if [ "$_ip_force" != "force" ] && [ -s "$_ip_cache" ]; then
+        _ip_cat=$(sed -n '1p' "$_ip_cache" 2>/dev/null || echo 0)
+        case "$_ip_cat" in ''|*[!0-9]*) _ip_cat=0 ;; esac
+        if [ "$_ip_cat" -gt 0 ] && [ $((_ip_now - _ip_cat)) -lt 1800 ]; then
+            IPV4=$(sed -n '2p' "$_ip_cache" 2>/dev/null || true)
+            WARP_IPV4=$(sed -n '3p' "$_ip_cache" 2>/dev/null || true)
+            IPV6=$(sed -n '4p' "$_ip_cache" 2>/dev/null || true)
+            WARP_IPV6=$(sed -n '5p' "$_ip_cache" 2>/dev/null || true)
+            return 0
+        fi
+    fi
+
     _ip_tmp4="/tmp/.ip_det4.$$"
     _ip_tmp6="/tmp/.ip_det6.$$"
     (_detect_one_stack 4 > "$_ip_tmp4") &
@@ -275,6 +320,12 @@ detect_ip() {
     WARP_IPV4="${_r4#*|}"
     IPV6="${_r6%%|*}"
     WARP_IPV6="${_r6#*|}"
+    if [ -n "$IPV4" ] || [ -n "$IPV6" ]; then
+        {
+            printf '%s\n%s\n%s\n%s\n%s\n' "$_ip_now" "$IPV4" "$WARP_IPV4" "$IPV6" "$WARP_IPV6"
+        } > "$_ip_cache" 2>/dev/null || true
+        chmod 600 "$_ip_cache" 2>/dev/null || true
+    fi
 }
 
 core_pid() {
@@ -2910,6 +2961,7 @@ warp_invalidate_exit_ip_cache() {
     MASQUE_EXIT_CACHE_AT=0
     MASQUE_EXIT_CACHE_MAIN=""
     MASQUE_EXIT_CACHE_BACKUP=""
+    rm -f /tmp/.sbox_masque_exit_cache
 }
 
 warp_sbox_ipv6_exit() {
@@ -4943,7 +4995,19 @@ masque_build_singbox_config() {
 # 输出格式: "<v4_ip>|<v6_ip>|<warp_state>"
 masque_probe_port() {
     _mq_p="$1"
-    _mq_t4=$(curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 4 --max-time 6 "$MASQUE_TRACE_V4" 2>/dev/null || true)
+    _mq_ptmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-p.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-p.%s' "$$")
+    mkdir -p "$_mq_ptmp" 2>/dev/null || true
+    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V4" > "${_mq_ptmp}/v4" 2>/dev/null || true) &
+    _mq_p4=$!
+    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V6" > "${_mq_ptmp}/v6" 2>/dev/null || true) &
+    _mq_p6=$!
+    wait "$_mq_p4" 2>/dev/null || true
+    wait "$_mq_p6" 2>/dev/null || true
+
+    _mq_t4=$(cat "${_mq_ptmp}/v4" 2>/dev/null || true)
+    _mq_t6=$(cat "${_mq_ptmp}/v6" 2>/dev/null || true)
+    rm -rf "$_mq_ptmp"
+
     _mq_v4=""
     _mq_w4=""
     if [ -n "$_mq_t4" ]; then
@@ -4951,7 +5015,6 @@ masque_probe_port() {
         _mq_w4=$(printf '%s\n' "$_mq_t4" | sed -n 's/^warp=//p' | head -n 1)
     fi
 
-    _mq_t6=$(curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 4 --max-time 6 "$MASQUE_TRACE_V6" 2>/dev/null || true)
     _mq_v6=""
     _mq_w6=""
     if [ -n "$_mq_t6" ]; then
@@ -4972,6 +5035,20 @@ masque_collect_exit_cache() {
     case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
     if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
         return 0
+    fi
+    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
+    if [ -s "$_mq_disk_cache" ]; then
+        _mq_dc_at=$(sed -n '1p' "$_mq_disk_cache" 2>/dev/null || echo 0)
+        _mq_dc_arch=$(sed -n '2p' "$_mq_disk_cache" 2>/dev/null || true)
+        case "$_mq_dc_at" in ''|*[!0-9]*) _mq_dc_at=0 ;; esac
+        if [ "$_mq_dc_at" -gt 0 ] && [ $((_mq_now - _mq_dc_at)) -lt 120 ] && [ "$_mq_dc_arch" = "$MASQUE_ARCH" ]; then
+            MASQUE_EXIT_CACHE_MAIN=$(sed -n '3p' "$_mq_disk_cache" 2>/dev/null || true)
+            MASQUE_EXIT_CACHE_BACKUP=$(sed -n '4p' "$_mq_disk_cache" 2>/dev/null || true)
+            if [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+                MASQUE_EXIT_CACHE_AT="$_mq_dc_at"
+                return 0
+            fi
+        fi
     fi
     _mq_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-ip.XXXXXX") || return 1
     if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
@@ -4995,6 +5072,10 @@ masque_collect_exit_cache() {
     fi
     rm -rf "$_mq_tmpdir"
     MASQUE_EXIT_CACHE_AT="$_mq_now"
+    {
+        printf '%s\n%s\n%s\n%s\n' "$_mq_now" "$MASQUE_ARCH" "$MASQUE_EXIT_CACHE_MAIN" "$MASQUE_EXIT_CACHE_BACKUP"
+    } > "$_mq_disk_cache" 2>/dev/null || true
+    chmod 600 "$_mq_disk_cache" 2>/dev/null || true
 }
 
 masque_sbox_ipv6_exit() {
@@ -5382,9 +5463,26 @@ update_core() {
 repair_autostart() {
     write_service
     install_self
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_install_services >/dev/null 2>&1; then
+            masque_install_services || true
+            if ! warp_is_paused && command -v masque_service_action >/dev/null 2>&1; then
+                masque_service_action start || true
+            fi
+        fi
+    fi
     case "$INIT" in
-        systemd) info "systemd 自启状态: $(systemctl is-enabled sing-box 2>/dev/null)" ;;
-        openrc)  rc-update show default 2>/dev/null | grep -E 'sing-box|local' ;;
+        systemd)
+            info "systemd 自启状态: sing-box=$(systemctl is-enabled sing-box 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque.service ] && \
+                info "systemd 自启状态: sbox-usque=$(systemctl is-enabled sbox-usque.service 2>/dev/null)"
+            [ -f /etc/systemd/system/sbox-usque-backup.service ] && \
+                info "systemd 自启状态: sbox-usque-backup=$(systemctl is-enabled sbox-usque-backup.service 2>/dev/null)"
+            ;;
+        openrc)
+            rc-update show default 2>/dev/null | grep -E 'sing-box|local|sbox-usque'
+            ;;
     esac
     restart_and_check
 }
@@ -5506,7 +5604,7 @@ main_menu() {
             9) repair_autostart; pause ;;
             10) run_warp_setup; warp_invalidate_exit_ip_cache ;;
             11) cf_speedtest; pause ;;
-            12) detect_ip; warp_invalidate_exit_ip_cache ;;
+            12) detect_ip force; warp_invalidate_exit_ip_cache ;;
             13) uninstall_all && exit 0; pause ;;
             14) update_self; pause ;;
             0|q|Q) exit 0 ;;

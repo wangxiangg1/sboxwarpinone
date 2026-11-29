@@ -393,6 +393,7 @@ warp_invalidate_exit_ip_cache() {
     MASQUE_EXIT_CACHE_AT=0
     MASQUE_EXIT_CACHE_MAIN=""
     MASQUE_EXIT_CACHE_BACKUP=""
+    rm -f /tmp/.sbox_masque_exit_cache
 }
 
 warp_sbox_ipv6_exit() {
