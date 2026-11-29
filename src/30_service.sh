@@ -489,6 +489,7 @@ check_and_migrate_services() {
     _cm_need_wd=0
     _cm_need_lr=0
     _cm_need_ut=0
+    _cm_need_dw=0
 
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
@@ -600,6 +601,26 @@ check_and_migrate_services() {
                     _cm_need_ut=1
                 fi
             fi
+
+            # 2d. 检查 MASQUE 非默认 DNS 策略下的 dns-warp 与 resolve 规则一致性
+            if [ -f "$CONF_FILE" ]; then
+                _cm_dw_ok=$(jq -r '
+                    (.route.final // "") as $final |
+                    (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
+                    if (($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                        any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks") and
+                        ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
+                        (any(.dns.servers[]?; (.tag // "") == "dns-warp" and (.type // "") == "https" and (.server // "") == "8.8.8.8" and (.detour // "") == $final) and
+                         any(.route.rules[]?; (.action // "") == "resolve" and (.server // "") == "dns-warp" and (.strategy // "") == $s))
+                    else
+                        true
+                    end
+                ' "$CONF_FILE" 2>/dev/null || echo "true")
+                if [ "$_cm_dw_ok" != "true" ]; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE DNS 解析规则 (dns-warp/resolve): 缺失或参数不一致 -> 已修复\n"
+                    _cm_need_dw=1
+                fi
+            fi
         fi
     fi
 
@@ -638,6 +659,44 @@ check_and_migrate_services() {
         else
             rm -f "$_cm_ut_tmp"
             warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            _cm_err=1
+        fi
+    fi
+    if [ "$_cm_need_dw" -eq 1 ]; then
+        info "🔄 正在修复 MASQUE dns-warp 与 resolve 路由解析规则..."
+        _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
+        if jq '
+            (.route.final // "sbox-warp-auto") as $final |
+            (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
+            .dns = (.dns // {}) |
+            .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp"))) |
+            .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            ))) |
+            .dns.servers += [{
+                type: "https",
+                tag: "dns-warp",
+                server: "8.8.8.8",
+                detour: $final
+            }] |
+            ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr |
+            ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si |
+            if $si >= 0 then
+                .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+            else
+                .route.rules = ([$rr] + .route.rules)
+            end
+        ' "$CONF_FILE" > "$_cm_dw_tmp" 2>/dev/null \
+            && "$CORE_BIN" check -c "$_cm_dw_tmp" >/dev/null 2>&1; then
+            mv -f "$_cm_dw_tmp" "$CONF_FILE"
+            chmod 600 "$CONF_FILE" 2>/dev/null || true
+            _cm_need_sb_restart=1
+        else
+            rm -f "$_cm_dw_tmp"
+            warn "⚠️ 修复 MASQUE dns-warp/resolve 规则失败，已保留原 config.json"
             _cm_err=1
         fi
     fi

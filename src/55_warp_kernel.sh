@@ -736,6 +736,14 @@ warp_build_install_config() {
         }]
         | .route = (.route // {})
         | .route.final = "sbox-warp-auto"
+        | .dns = (.dns // {})
+        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+        | .route.rules = ((.route.rules // []) | map(select(
+            ((.action // "") == "resolve" and (
+                (.server // "") == "dns-warp" or
+                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+            )) | not
+        )))
         | .experimental = (.experimental // {})
         | .experimental.clash_api = ((.experimental.clash_api // {}) + (
             if (.experimental.clash_api.external_controller // "") == "" then
@@ -779,6 +787,14 @@ warp_build_restore_config() {
             (.tag // "") != "sbox-warp-1" and
             (.tag // "") != "sbox-warp-2" and
             (.tag // "") != "sbox-warp-3"
+        )))
+        | .dns = (.dns // {})
+        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+        | .route.rules = ((.route.rules // []) | map(select(
+            ((.action // "") == "resolve" and (
+                (.server // "") == "dns-warp" or
+                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+            )) | not
         )))
         | if .route.final == "sbox-warp-auto" then .route.final = $previous else . end
     ' "$CONF_FILE" > "$_warp_tmp"
@@ -843,6 +859,16 @@ warp_build_route_final_config() {
     jq --arg final "$_warp_final_tag" '
         .route = (.route // {})
         | .route.final = $final
+        | if ($final != "sbox-warp-auto" and $final != "sbox-warp-1") then
+            .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+          else . end
     ' "$CONF_FILE" > "$_warp_tmp"
 }
 

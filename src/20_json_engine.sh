@@ -204,6 +204,42 @@ elif op == "patch_strategy":
         ddr["strategy"] = sbs
     else:
         ddr.pop("strategy", None)
+
+    # 成对清理已有 dns-warp 与托管 resolve 规则
+    servers = [s for s in (dns.get("servers") or []) if s.get("tag") != "dns-warp"]
+    route = cfg.setdefault("route", {})
+    rules = [
+        r for r in (route.get("rules") or [])
+        if not (
+            r.get("action") == "resolve"
+            and (
+                r.get("server") == "dns-warp"
+                or (not r.get("server") and set(r.keys()).issubset({"action", "strategy"}))
+            )
+        )
+    ]
+
+    final_tag = route.get("final", "")
+    is_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and any(
+        ob.get("tag") == "sbox-warp-1" and ob.get("type") == "socks"
+        for ob in (cfg.get("outbounds") or [])
+    )
+    if is_masque and sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
+        servers.append({
+            "type": "https",
+            "tag": "dns-warp",
+            "server": "8.8.8.8",
+            "detour": final_tag,
+        })
+        resolve_rule = {"action": "resolve", "server": "dns-warp", "strategy": sbs}
+        sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
+        if sniff_idx >= 0:
+            rules.insert(sniff_idx + 1, resolve_rule)
+        else:
+            rules.insert(0, resolve_rule)
+
+    dns["servers"] = servers
+    route["rules"] = rules
     save(args[2], cfg)
 elif op == "list":
     cfg = load(args[0])
@@ -374,13 +410,40 @@ PY
             ;;
         patch_strategy)
             _sbs=$(sb_strategy_value "$2")
-            if [ -n "$_sbs" ]; then
-                jq --arg s "$_sbs" '
-                  .dns.strategy = $s | .route.default_domain_resolver.strategy = $s
-                ' "$1" > "$3"
-            else
-                jq 'del(.dns.strategy) | del(.route.default_domain_resolver.strategy)' "$1" > "$3"
-            fi
+            jq --arg s "$_sbs" '
+              if $s != "" then
+                .dns.strategy = $s | .route.default_domain_resolver.strategy = $s
+              else
+                del(.dns.strategy) | del(.route.default_domain_resolver.strategy)
+              end
+              | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+              | .route.rules = ((.route.rules // []) | map(select(
+                  ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                  )) | not
+                )))
+              | (.route.final // "") as $final
+              | (
+                  ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                  any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks")
+                ) as $is_masque
+              | if ($is_masque and ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
+                  .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: $final
+                  }]
+                  | ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr
+                  | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                  | if $si >= 0 then
+                      .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                    else
+                      .route.rules = ([$rr] + .route.rules)
+                    end
+                else . end
+            ' "$1" > "$3"
             ;;
         list)
             jq -r '

@@ -824,6 +824,30 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
+            | .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
+            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
+                .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: "sbox-warp-auto"
+                }]
+                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
+                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                | if $si >= 0 then
+                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                  else
+                    .route.rules = ([$rr] + .route.rules)
+                  end
+              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
@@ -859,6 +883,30 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
+            | .dns = (.dns // {})
+            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
+            | .route.rules = ((.route.rules // []) | map(select(
+                ((.action // "") == "resolve" and (
+                    (.server // "") == "dns-warp" or
+                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                )) | not
+            )))
+            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
+            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
+                .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: "8.8.8.8",
+                    detour: "sbox-warp-auto"
+                }]
+                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
+                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                | if $si >= 0 then
+                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
+                  else
+                    .route.rules = ([$rr] + .route.rules)
+                  end
+              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
@@ -1255,12 +1303,8 @@ masque_resume() (
     masque_install_services || exit 1
     masque_service_action start || { err "❌ 启动 usque 失败"; exit 1; }
     sleep 2
-    if ! jq -e '.outbounds[]? | select(.tag == "sbox-warp-auto")' "$CONF_FILE" >/dev/null 2>&1; then
-        _mq_tmp="${CONF_DIR}/config.masque.res.$$"
-        masque_build_singbox_config "$_mq_tmp" && "$CORE_BIN" check -c "$_mq_tmp" >/dev/null 2>&1 && warp_commit_config "$_mq_tmp" || { rm -f "$_mq_tmp"; exit 1; }
-    else
-        warp_switch_route_final "sbox-warp-auto" || exit 1
-    fi
+    _mq_tmp="${CONF_DIR}/config.masque.res.$$"
+    masque_build_singbox_config "$_mq_tmp" && "$CORE_BIN" check -c "$_mq_tmp" >/dev/null 2>&1 && warp_commit_config "$_mq_tmp" || { rm -f "$_mq_tmp"; exit 1; }
     rm -f "$WARP_PAUSE_FLAG"
     info "✅ 已恢复 WARP MASQUE 自动出站 (sbox-warp-auto)"
 )
