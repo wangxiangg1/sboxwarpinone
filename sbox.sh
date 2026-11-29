@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.2"
+SCRIPT_VERSION="1.2.3"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -71,37 +71,107 @@ JSON_ENGINE=""
 # 通用交互、系统识别与合法性校验
 # ------------------------------------------------------------------------------
 if [ -t 1 ]; then
-    C_R='\033[31m'; C_G='\033[32m'; C_Y='\033[33m'; C_B='\033[36m'; C_N='\033[0m'
+    _c256=0
+    case "${TERM:-}" in *256color*|*truecolor*) _c256=1 ;; esac
+    if [ "$_c256" -eq 0 ] && command -v tput >/dev/null 2>&1; then
+        _tc=$(tput colors 2>/dev/null || echo 0)
+        [ "${_tc:-0}" -ge 256 ] 2>/dev/null && _c256=1
+    fi
+    if [ "$_c256" -eq 1 ]; then
+        C_G='\033[38;5;118m'
+        C_W='\033[38;5;255m'
+        C_D='\033[38;5;245m'
+        C_L='\033[38;5;240m'
+        C_Y='\033[38;5;214m'
+        C_R='\033[38;5;203m'
+        C_B='\033[38;5;118m'
+        C_N='\033[0m'
+    else
+        C_G='\033[92m'; C_W='\033[97m'; C_D='\033[37m'; C_L='\033[90m'
+        C_Y='\033[93m'; C_R='\033[91m'; C_B='\033[92m'; C_N='\033[0m'
+    fi
 else
-    C_R=''; C_G=''; C_Y=''; C_B=''; C_N=''
+    C_R=''; C_G=''; C_Y=''; C_B=''; C_W=''; C_D=''; C_L=''; C_N=''
 fi
 
-info() { printf "${C_G}%s${C_N}\n" "$*"; }
-warn() { printf "${C_Y}%s${C_N}\n" "$*"; }
-err()  { printf "${C_R}%s${C_N}\n" "$*" >&2; }
-line() { printf '%b%s%b\n' "$C_B" "────────────────────────────────────────────────────────" "$C_N"; }
+info() { printf "%b%s%b\n" "$C_G" "$*" "$C_N"; }
+warn() { printf "%b%s%b\n" "$C_Y" "$*" "$C_N"; }
+err()  { printf "%b%s%b\n" "$C_R" "$*" "$C_N" >&2; }
+line() { printf '%b%s%b\n' "$C_L" "──────────────────────────────────────────────────────────" "$C_N"; }
 
 menu_title() {
-    printf '\n%b┌─ %s%b\n' "$C_B" "$*" "$C_N"
-    line
+    printf '\n%b╭─ %b%s%b\n' "$C_L" "$C_G" "$*" "$C_N"
+    printf '%b╰──────────────────────────────────────────────────────────%b\n' "$C_L" "$C_N"
 }
 
 menu_section() {
-    printf '\n%b%s%b\n' "$C_Y" "$*" "$C_N"
+    printf '\n%b▸ %s%b\n' "$C_D" "$*" "$C_N"
 }
 
 menu_option() {
-    printf '  %b[%s]%b  ' "$C_B" "$1" "$C_N"
-    shift
-    printf '%s\n' "$*"
+    _mo_idx="$1"
+    _mo_title="$2"
+    _mo_sub="${3:-}"
+    if [ -n "$_mo_sub" ]; then
+        printf '  %b[%s]%b  %b%s%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N" "$C_D" "$_mo_sub" "$C_N"
+    else
+        printf '  %b[%s]%b  %b%s%b\n' "$C_G" "$_mo_idx" "$C_N" "$C_W" "$_mo_title" "$C_N"
+    fi
 }
 
-pause() { printf "\n%b按回车返回菜单...%b" "$C_B" "$C_N"; read -r _ || exit 0; }
+pause() { printf "\n%b按回车返回菜单...%b" "$C_D" "$C_N"; read -r _ || exit 0; }
 
 ask() {
-    printf "%b›%b %s" "$C_G" "$C_N" "$1"
+    printf "%b›%b %b%s%b" "$C_G" "$C_N" "$C_W" "$1" "$C_N"
     read -r REPLY || exit 0
     REPLY=$(printf '%s' "$REPLY" | tr -d '\r')
+}
+
+render_mem_bar() {
+    _rm_stats=$(awk '
+        /^MemTotal:/ { tot = $2 }
+        /^MemAvailable:/ { avail = $2; has_avail = 1 }
+        /^MemFree:/ { free = $2 }
+        /^Buffers:/ { buf = $2 }
+        /^Cached:/ { cache = $2 }
+        END {
+            if (tot <= 0) { print "0 0 0"; exit }
+            if (!has_avail) avail = free + buf + cache
+            used = tot - avail
+            if (used < 0) used = 0
+            tot_m = int(tot / 1024 + 0.5)
+            used_m = int(used / 1024 + 0.5)
+            pct = int(used * 100 / tot + 0.5)
+            if (pct > 100) pct = 100
+            printf "%d %d %d\n", used_m, tot_m, pct
+        }
+    ' /proc/meminfo 2>/dev/null || echo "0 0 0")
+    _rm_used=${_rm_stats%% *}
+    _rm_rest=${_rm_stats#* }
+    _rm_tot=${_rm_rest%% *}
+    _rm_pct=${_rm_rest##* }
+    [ "${_rm_tot:-0}" -gt 0 ] 2>/dev/null || return 0
+
+    _rm_fill=$(( (_rm_pct + 5) / 10 ))
+    [ "$_rm_fill" -gt 10 ] && _rm_fill=10
+    [ "$_rm_fill" -lt 0 ] && _rm_fill=0
+    _rm_empty=$((10 - _rm_fill))
+
+    _rm_fc="$C_G"
+    if [ "$_rm_pct" -ge 90 ]; then
+        _rm_fc="$C_R"
+    elif [ "$_rm_pct" -ge 80 ]; then
+        _rm_fc="$C_Y"
+    fi
+
+    _rm_b1=""; _rm_i=0
+    while [ "$_rm_i" -lt "$_rm_fill" ]; do _rm_b1="${_rm_b1}▓"; _rm_i=$((_rm_i + 1)); done
+    _rm_b2=""; _rm_i=0
+    while [ "$_rm_i" -lt "$_rm_empty" ]; do _rm_b2="${_rm_b2}░"; _rm_i=$((_rm_i + 1)); done
+
+    printf '  %bMem%b [%b%s%b%s%b] %b%s%b/%s MiB%b\n' \
+        "$C_D" "$C_N" "$_rm_fc" "$_rm_b1" "$C_L" "$_rm_b2" "$C_N" \
+        "$C_W" "$_rm_used" "$C_D" "$_rm_tot" "$C_N"
 }
 
 confirm() {
@@ -1150,7 +1220,14 @@ calc_gomemlimit() {
     fi
 
     if [ "$_mib" -gt 0 ] && [ "$_mib" -le 192 ]; then
-        echo "54MiB"
+        command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+        if [ "${WARP_MODE:-}" = "masque" ]; then
+            echo "54MiB"
+        else
+            _half=$((_mib / 2))
+            [ "$_half" -ge 48 ] || _half=48
+            echo "${_half}MiB"
+        fi
     elif [ "$_mib" -gt 192 ] && [ "$_mib" -le 1024 ]; then
         _half=$((_mib / 2))
         [ "$_half" -ge 48 ] || _half=48
@@ -1228,7 +1305,7 @@ EOF
             rc-update add local default >/dev/null 2>&1
             ;;
         *)
-            warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox 选 7 启动）"
+            warn "⚠️ 未检测到 systemd 或 OpenRC，将以 nohup 后台方式运行（重启后需手动执行 sbox -> [4] 服务与核心 启动）"
             ;;
     esac
 }
@@ -1475,6 +1552,200 @@ install_self() {
         cp -f "$_self" "$MENU_BIN" && chmod +x "$MENU_BIN"
     fi
     ln -sf "$MENU_BIN" "$SLINK_BIN" 2>/dev/null || true
+}
+
+_svc_file_path() {
+    case "$INIT" in
+        systemd) printf '/etc/systemd/system/%s.service\n' "$1" ;;
+        openrc)  printf '/etc/init.d/%s\n' "$1" ;;
+    esac
+}
+
+_svc_read_var() {
+    _sv_f="$1"
+    _sv_k="$2"
+    [ -f "$_sv_f" ] || return 0
+    case "$INIT" in
+        systemd)
+            case "$_sv_k" in
+                MemoryHigh|MemoryMax)
+                    sed -n "s/^${_sv_k}=\(.*\)/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+                    ;;
+                *)
+                    sed -n "s/^Environment=\"${_sv_k}=\([^\"]*\)\"/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+                    ;;
+            esac
+            ;;
+        openrc)
+            sed -n "s/^export ${_sv_k}=\"\([^\"]*\)\"/\1/p" "$_sv_f" 2>/dev/null | head -n1 | tr -d ' \r\n'
+            ;;
+    esac
+}
+
+_svc_is_enabled() {
+    case "$INIT" in
+        systemd) systemctl is-enabled "${1}.service" >/dev/null 2>&1 ;;
+        openrc)  rc-update show default 2>/dev/null | grep -qw "$1" ;;
+        *)       return 0 ;;
+    esac
+}
+
+_svc_apply_one_usque() {
+    _ua_svc="$1"
+    _ua_role="$2"
+    _ua_tier="$3"
+    if [ "$_ua_role" = "backup" ]; then
+        _ua_desc="sbox WARP MASQUE backup http2 (usque)"
+        _ua_conf="$MASQUE_CONF_BACKUP"
+        _ua_port="$MASQUE_PORT_BACKUP"
+    else
+        _ua_desc="sbox WARP MASQUE primary (usque)"
+        _ua_conf="$MASQUE_CONF_MAIN"
+        _ua_port="$MASQUE_PORT_MAIN"
+    fi
+    case "$INIT" in
+        systemd)
+            _ua_exec=$(masque_exec_args_for_role "$_ua_role" "$MASQUE_ARCH" "$_ua_port")
+            masque_write_one_systemd "$_ua_svc" "$_ua_desc" "$_ua_exec" "$_ua_tier"
+            systemctl daemon-reload
+            systemctl enable "${_ua_svc}.service" >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                systemctl restart "${_ua_svc}.service" || warn "⚠️ ${_ua_svc} 重启失败，请检查状态"
+            fi
+            ;;
+        openrc)
+            _ua_gomem=$(printf '%s' "$_ua_tier" | cut -d'|' -f1)
+            _ua_gogc=$(printf '%s' "$_ua_tier" | cut -d'|' -f2)
+            _ua_sub=$(masque_openrc_subargs "$_ua_role" "$MASQUE_ARCH" "$_ua_port")
+            masque_write_one_openrc "$_ua_svc" "$_ua_desc" "$_ua_conf" "$_ua_sub" "$_ua_gomem" "$_ua_gogc"
+            rc-update add "$_ua_svc" default >/dev/null 2>&1 || true
+            if ! warp_is_paused; then
+                rc-service "$_ua_svc" restart || warn "⚠️ ${_ua_svc} 重启失败，请检查状态"
+            fi
+            ;;
+    esac
+}
+
+check_and_migrate_services() {
+    case "$INIT" in
+        systemd|openrc) ;;
+        *) return 0 ;;
+    esac
+
+    _cm_diffs=""
+    _cm_need_sb=0
+    _cm_need_uq=0
+    _cm_need_ub=0
+
+    # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
+    _cm_sb_file=$(_svc_file_path "sing-box")
+    if [ -f "$_cm_sb_file" ]; then
+        _cm_exp_sb=$(calc_gomemlimit)
+        _cm_cur_sb=$(_svc_read_var "$_cm_sb_file" "GOMEMLIMIT")
+        if [ "$_cm_cur_sb" != "$_cm_exp_sb" ]; then
+            _cm_diffs="${_cm_diffs}  - sing-box GOMEMLIMIT: ${_cm_cur_sb:-未设置} -> ${_cm_exp_sb:-不限制}\n"
+            _cm_need_sb=1
+        fi
+        if ! _svc_is_enabled "sing-box"; then
+            _cm_diffs="${_cm_diffs}  - sing-box 开机自启: 未启用 -> 已启用\n"
+            _cm_need_sb=1
+        fi
+        if [ "$INIT" = "openrc" ] && { [ ! -x /etc/local.d/sing-box.start ] || ! _svc_is_enabled "local"; }; then
+            _cm_diffs="${_cm_diffs}  - sing-box local 守护自启: 缺失 -> 已补全\n"
+            _cm_need_sb=1
+        fi
+    fi
+
+    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）
+    _cm_tier_main=""
+    _cm_tier_bak=""
+    if command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        if [ "$WARP_MODE" = "masque" ] && command -v masque_calc_mem_tier >/dev/null 2>&1; then
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                _cm_tier_main=$(masque_calc_mem_tier "dual-main")
+                _cm_tier_bak=$(masque_calc_mem_tier "dual-backup")
+            else
+                _cm_tier_main=$(masque_calc_mem_tier "single")
+            fi
+
+            _cm_uq_file=$(_svc_file_path "sbox-usque")
+            if [ -f "$_cm_uq_file" ]; then
+                _cm_exp_gm=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f1)
+                _cm_exp_gc=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f2)
+                _cm_exp_mh=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f3)
+                _cm_exp_mm=$(printf '%s' "$_cm_tier_main" | cut -d'|' -f4)
+                _cm_cur_gm=$(_svc_read_var "$_cm_uq_file" "GOMEMLIMIT")
+                _cm_cur_gc=$(_svc_read_var "$_cm_uq_file" "GOGC")
+                [ "$_cm_cur_gm" != "$_cm_exp_gm" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque GOMEMLIMIT: ${_cm_cur_gm:-未设置} -> ${_cm_exp_gm}\n"; _cm_need_uq=1; }
+                [ "$_cm_cur_gc" != "$_cm_exp_gc" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque GOGC: ${_cm_cur_gc:-未设置} -> ${_cm_exp_gc}\n"; _cm_need_uq=1; }
+                if [ "$INIT" = "systemd" ]; then
+                    _cm_cur_mh=$(_svc_read_var "$_cm_uq_file" "MemoryHigh")
+                    _cm_cur_mm=$(_svc_read_var "$_cm_uq_file" "MemoryMax")
+                    [ "$_cm_cur_mh" != "$_cm_exp_mh" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque MemoryHigh: ${_cm_cur_mh:-未设置} -> ${_cm_exp_mh}\n"; _cm_need_uq=1; }
+                    [ "$_cm_cur_mm" != "$_cm_exp_mm" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque MemoryMax: ${_cm_cur_mm:-未设置} -> ${_cm_exp_mm}\n"; _cm_need_uq=1; }
+                fi
+                if ! _svc_is_enabled "sbox-usque"; then
+                    _cm_diffs="${_cm_diffs}  - sbox-usque 开机自启: 未启用 -> 已启用\n"
+                    _cm_need_uq=1
+                fi
+            fi
+
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                _cm_ub_file=$(_svc_file_path "sbox-usque-backup")
+                if [ -f "$_cm_ub_file" ]; then
+                    _cm_exp_gm2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f1)
+                    _cm_exp_gc2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f2)
+                    _cm_exp_mh2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f3)
+                    _cm_exp_mm2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f4)
+                    _cm_cur_gm2=$(_svc_read_var "$_cm_ub_file" "GOMEMLIMIT")
+                    _cm_cur_gc2=$(_svc_read_var "$_cm_ub_file" "GOGC")
+                    [ "$_cm_cur_gm2" != "$_cm_exp_gm2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup GOMEMLIMIT: ${_cm_cur_gm2:-未设置} -> ${_cm_exp_gm2}\n"; _cm_need_ub=1; }
+                    [ "$_cm_cur_gc2" != "$_cm_exp_gc2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup GOGC: ${_cm_cur_gc2:-未设置} -> ${_cm_exp_gc2}\n"; _cm_need_ub=1; }
+                    if [ "$INIT" = "systemd" ]; then
+                        _cm_cur_mh2=$(_svc_read_var "$_cm_ub_file" "MemoryHigh")
+                        _cm_cur_mm2=$(_svc_read_var "$_cm_ub_file" "MemoryMax")
+                        [ "$_cm_cur_mh2" != "$_cm_exp_mh2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup MemoryHigh: ${_cm_cur_mh2:-未设置} -> ${_cm_exp_mh2}\n"; _cm_need_ub=1; }
+                        [ "$_cm_cur_mm2" != "$_cm_exp_mm2" ] && { _cm_diffs="${_cm_diffs}  - sbox-usque-backup MemoryMax: ${_cm_cur_mm2:-未设置} -> ${_cm_exp_mm2}\n"; _cm_need_ub=1; }
+                    fi
+                    if ! _svc_is_enabled "sbox-usque-backup"; then
+                        _cm_diffs="${_cm_diffs}  - sbox-usque-backup 开机自启: 未启用 -> 已启用\n"
+                        _cm_need_ub=1
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    if [ -z "$_cm_diffs" ]; then
+        info "✅ 服务模板已是最新，无需重启"
+        return 0
+    fi
+
+    warn "⚠️ 检测到旧版服务模板参数差异："
+    printf '%b' "$_cm_diffs"
+    ask "是否立即同步服务模板并重启受影响的服务？[Y/n]: "
+    case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        n|N)
+            info "ℹ️ 已跳过服务模板同步"
+            return 0
+            ;;
+    esac
+
+    if [ "$_cm_need_sb" -eq 1 ]; then
+        info "🔄 正在同步 sing-box 服务模板并重启..."
+        write_service
+        restart_and_check || true
+    fi
+    if [ "$_cm_need_uq" -eq 1 ]; then
+        info "🔄 正在同步 sbox-usque 服务模板..."
+        _svc_apply_one_usque "sbox-usque" "main" "$_cm_tier_main"
+    fi
+    if [ "$_cm_need_ub" -eq 1 ]; then
+        info "🔄 正在同步 sbox-usque-backup 服务模板..."
+        _svc_apply_one_usque "sbox-usque-backup" "backup" "$_cm_tier_bak"
+    fi
+    info "✅ 服务模板同步完成"
 }
 
 # === [module: 40_nodes.sh] ===
@@ -3678,7 +3949,7 @@ warp_install_body() {
             warp_cleanup_interfaces
             err "❌ $_warp_install_iface 尚未通过 WARP 出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
             warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
-            warn "   建议在 [10] WARP 管理菜单切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
+            warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
             return 1
         fi
         _warp_install_slot=$((_warp_install_slot + 1))
@@ -5114,18 +5385,28 @@ masque_show_channel_summary() {
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
+    if [ "$_mq_st1" = "运行中" ]; then
+        _mq_badge1="${C_G}● 运行中${C_N}"
+    else
+        _mq_badge1="${C_R}○ ${_mq_st1}${C_N}"
+    fi
     _mq_v4_1=${MASQUE_EXIT_CACHE_MAIN%%|*}
     _mq_r_1=${MASQUE_EXIT_CACHE_MAIN#*|}
     _mq_v6_1=${_mq_r_1%%|*}
-    printf '  %b[主路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
-        "$C_B" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_st1" "${_mq_v4_1:-未获取}" "${_mq_v6_1:-未获取}"
+    printf '  %b[主路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
+        "$C_G" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
+        if [ "$_mq_st2" = "运行中" ]; then
+            _mq_badge2="${C_Y}◎ 热备${C_N}"
+        else
+            _mq_badge2="${C_R}○ ${_mq_st2}${C_N}"
+        fi
         _mq_v4_2=${MASQUE_EXIT_CACHE_BACKUP%%|*}
         _mq_r_2=${MASQUE_EXIT_CACHE_BACKUP#*|}
         _mq_v6_2=${_mq_r_2%%|*}
-        printf '  %b[备路]%b :%-5s (%s) IPv4 %-16s IPv6 %s\n' \
-            "$C_B" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_st2" "${_mq_v4_2:-未获取}" "${_mq_v6_2:-未获取}"
+        printf '  %b[备路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b\n' \
+            "$C_Y" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N"
     fi
 }
 
@@ -5388,40 +5669,40 @@ masque_choose_arch_menu() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBJNVRsbytXZUpDU2dYTzFL
-aDZrNCt3IDE0Cnl5bWJGb3FVT2kwanhGRHc2WUlTdTRuZDVoM3FHRzk2MEo0L1Z6
-Z3hoVVkKLS0tIGY2UlZrMm91Qk9QZDVWcVZZUEhWUEV2ZjZ4UlFGWjlFSWgxNEUx
-UURGaFkKzfTPpPpGFiNMoxZXvic7Z9hUALg1UiEJ9TVe+6EetjpNcu0rGvMLfSOq
-Fb4gDUk7bGusblt2FgcOAbBjKuZD+qcz/eH1fPOUsl5hkJzRTvrYPZ5SIbbiLxvI
-jlUx0BrrwXzrXrgg52EyN7mW6U7BDROjiN9IPLiQCQS+Bq5dQJUjgoA1/d0rthAa
-lJ4/SSphx3rcbYZWhLiL5DMfB46qmhRcm/q6l5Ku055LIIHDDMVt8qEuGZSku/YT
-5zyUKbhthg69WSd9QX/54zulon7XHSfTJoyHfXAfYJtcBQq7So+lTzD0kZUkqryx
-eefNJ+HuBnIIIHEL8Uc4TCu5F/X6mg3nwgqr/pC34nyz8JcP6akOPnvpuLTN9Aj+
-f77CSxJf9DyaNbaZxC4vVU2jPPAE1LQqDVXyfNalhq4muRp0t4hexrE3vQw9Hc6w
-eomC3TByBq91xWq8SXPh5nbUu0hcjqHyOr5VBo1a/qG+p1nijqP7YukYyIynvL+K
-SxSIMYKNj4A1L7n2BAUCe27NaA9UtIM9rXILtNCiTVrSHANvAzyNRGqWxj2Pj8sw
-Aj10EQkkSWlZ41OpomRmn9dD/3xtOnT4nl3C3FntoBMUZVwX9ZhKh/CmmDgCbIct
-Zh+3jjGKWmMXtHPo96S6oL+4z1AB9nfTTEKWcg9d0AeosdBxdpA3BwYpEOwqtsm+
-XeTPWG+S+uvTzvwRr+k+9g+vJ6FFeWJmChPtYycobpHzD7V1/ogeIELiaMKsRoqm
-D449RIffE6eDZN6vYeJdqy7dswnBLRwGtDVNkjypPxqTmrWo5yBiY662H0y3ny3Y
-hap7qW28JO2REL6EL+yTA4Dt8OtjuUNXYoTfxeZCfhO19fn8QSAYXn+I0OHYYRMS
-lLmo9nn5vXyizHAQ+u09Xz6eWAMAHO++aPMREfXLeMlrMzESLhW01eOaaue/aNcF
-HukSheJ7czwgTGuAcMcWHyot3Tf2Hd43WkZl+PWU0tFDSy2fza78s2awq2wyAzkG
-BbQDiD6RqO962Djt2gV8jv2nBDM1oRmdC4KAYjbAOF4NtxU15tKBHYYbNH/damrM
-jZrAfYBpJDWpHBFn4DqNyOf4e6kcty9TDiEr4Y56ykntkOPpRcyBZhloJYwKembY
-oxLXbrVC0TSd+sDyVdAasdYpXBBuuWdcZ0E1iMpThKOJqIrZiU8T/rTTADEmya3O
-oeTf8O2uVJ0UdydO0SGZDjnBK1Lj5MZoM2tD+LeyEdDNKy/ghyVEme/nCoh0nDGt
-3SbZJEzVnDEmjjTPoOaYYJ5djSely52/cXcdJgsGgWVIKMIr9QCE4sa4NEW7XG59
-wa9tcefcDw2506n3dxsnE0nyLvNOu1kQfdCxXoTvfCp9F8qVmpfGZRFDqktUtaaD
-7cEkHvQG3XG+b7QNnvoB7TuJ3U3pFDrYShbcvxi2MrsQbLA3ERd25W4TmgMLGgVP
-TukBTbTVrJQcHdmwYYhpPBDTE6OKSknliuYJiTlL+JIO3T5RJKqg/Mcze6eTeFLj
-SpJoIwE7N2Y6wCgs4N8YHGowXP0gMMJIE385SxrNUh2XEHAeD3Ene+nW1CN4M+a9
-qHnjuMgS9CWbuJ93xjtVGNWfjvJJZOzFHTALgH260sMUrCI8RM3kIbl/6FnojBMB
-2Uxya4Ol4KeK9UvKPusvA2q7nr64t9Z74CUaa1GITaOEizjV/FzIsgpFVTx2zpFy
-5+j4juYpSts60xWgQYydJzkK8JQt8g/JwyXWE9HV/VQv4VwunZc0maq7+Ub4jkVM
-tw1RBOLkAjb3rGHzPahWGjrovn4iY+KsCV7dblIZdzSv3nhh0aQ4D2ae3nlOvj7L
-/XVELl8Vex/In5vZjVrsSJ40FIxhZHeW/qhdLPIO0cHjvTwMk0Hz6dDgsvZJFguJ
-lAqMTBSjt+zuigN4Qa22zGkMnUYM
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBGVjNzdnZOcXhDZ2ZhcnFj
+NktSeENnIDE0CkVhSnpqVTFqQ2dEMnozMzZDODU4ZWFhTUkrQzJrR2dYUXlzZ01h
+eHBITlkKLS0tIFJxb3dtdVlPVk1WSWhPQ2ZQT2M5MGNqL0lhanZvNHkzWTBNbzhI
+RUJBWU0K+dhlkXBCv+mjpD49Z+rtwAYxjvownbyd1Wtr32qLCcnhE1yHTB2gFFxd
+hULxCnkUvy7isjyu9+BOkgb36axzS5vY984RQjmdjPBZ8Te/5eed9ttpOYHo2qS7
+eSgPupSRVnIRKGOT/v9rscdwzygZkuREPpNQJwKfnf/7blNBPBDLsag4vHF/Uxqf
+LvrnpxJGoh9uzuq04fI1DKx/dn42d6lzsnOMnO4ujzzZTpX1oRWAaqetcAB3UtsX
+OJHiAj2kGTEQgvRxQw3aZJnxMhvvYAi664OsW4RdTfdY5izlMgd45zfBAItuh+G7
+Yfzi3uWq6eFlKUJGInyBUbwYzs5cNgXQdE3BBKP9rTxAs0T4UMmGmvaJ6aHE0Hn3
+Pn1sRAE27aTY6F6DkNO6y2YYRbKozBs/1mltmUh2j80ZWJfafJI9ASISoGNnq0UQ
+gbCdUHyKcHHJCNxNs9V39P6BX8ipaDL2hiDjaIN3aRWxCjvlcQHocRHdEUfrp7Tz
+ciJSvPweC+1einrJFSJyN2JZe6TIgNIPyfkWR+fmq48XfyfhWLWwyvgN/pXS1//w
+xsUKyOT9Z9AcpTuJ0iyyX6SceqpMFIcbmw/UX7iAhGHkudPOklM3or5QBIprdyI6
+ZynXvpLwZwvYtUnHTek8dDubjYvY0VvkoLZkKbOSOLzK/b8YHIZvL7DVzDqDuaHR
+lWN5qTOksoqhjfVAsUZM3p1QUeDSli6LcfeiYQh+E536Jw/AxS3n6LHsrtiJXKh9
+6Hl98MWlQKlErPHqaYObxGzDiri7jCu+nNbklYrHcNRjztks7o3r74h1GSFkAQG/
++AP7Xu4tiUfTw+b7n25ZLNOS1tvyEIEgNul54Fr5J1IPB8O1DXR1jOnOze4pDpAM
+f0LRBuvlCYYKSyhC1hQwmhe6C8I+Bu5j/AHTuXW+P247FDDVNj88qN0f4YrWNI0U
+kyqtO7VYR8Edrpy96U1D5RnJFdO99h2ah58YScyWfjpCXXLT4goVhznrTXDph7CR
++wokAfY941s3lchCdP/I4eKnt1gBsVS8RRSoVTTqKad0ogubXJHm1YSr+Qre8rBX
+5fwvfd+0iFtl6aVZJvUFGq2D4DJZTzwSJk2fN/jdTPnkOW98+dVH0OIdSwIyg1r3
+h6KlosnQ6mwQ+sc4g3QqMNBH3SPirnHk0JHWn9iF+tPuf+XD3G+OJkBaO7OfJfUl
+5aNNlqEYiV2Vffp/nnjkk5S/kn3rkvnetoJ3ssgmxK4A7MAlgK4XJkYIKr7ZQUFz
+rZQfsK8oTqe+Mmwjn8Z2GF/HVa2jXnqB6qLUm+0b/q3HC8O+s0qMghvxtmn5qI+b
+uqMunAZxPIV+Hg3Ay7VGUxVuslikY93qrifsLFbtZhaYd9fXV3vb6bSxsZdHO7pE
+YuqudVKOUjuAwxM+MPhD2ieZG1CsjpnleS4VRxwB7KhjacSR9TduZqnRch5jh8P0
+fdeSFStMPqsfahtZ86EebzQm2vt9nm8a7yjZzj7mz/OknCOT6P848orVNtKRjWjU
+UFxOUytjG6Xy4rAjTkqfiaSbxugQHtZ400yJtQiF40Nr8UnuMhNQSgxYfP8vUeoj
+aNkRCgpMnTNU4IcV6RIOtmhf2LDrAjzxNplZAHOcgrg+eYDnpQYqfbGCY6vLKHQG
+g7jXORtpO41Yb1YPMrSCiXJSjTXQpFdc5WnCReiI4CeXwsB4/vu/xdrR2Mr3lwIX
+du5nDW1Xx8IMZzXHbyQFEMAQdfW2CS0j3BqHWQGT9gRCP+nd1bHl+PsFO4QCvjHM
+3UcknJl5YH34FcI0aNluC/93GtCROVFNfAbRK/tmRZa0CIuWD9xqlCf8iVg4Cy22
+uOtG8jb2igZtUNuwy/eQoVE6F5uZ4xNrWeYHym3poHvW9NRZbWrIAZyHqE3ATdkm
+oh4jcOMpPp8UqUc5R3+RmXd0yuAS
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -5539,8 +5820,8 @@ update_self() {
     _new_ver=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$_tmp" | head -n1)
     cp -f "$_tmp" /root/sbox.sh && cp -f "$_tmp" /usr/local/bin/sbox && chmod +x /root/sbox.sh /usr/local/bin/sbox
     rm -f "$_tmp"
-    info "✅ 管理脚本已更新至 v${_new_ver:-latest}，即将重新加载..."
-    exec /usr/local/bin/sbox
+    info "✅ 管理脚本已更新至 v${_new_ver:-latest}，即将重新加载并检查服务模板..."
+    exec /usr/local/bin/sbox __post_update
 }
 
 show_header() {
@@ -5549,16 +5830,19 @@ show_header() {
     PID=$(core_pid || true)
     if [ -n "$PID" ]; then
         MEM=$(awk '/VmRSS/{printf "%.1f MB", $2/1024}' "/proc/$PID/status" 2>/dev/null)
-        STATUS="${C_G}● 运行中${C_N} (PID: $PID, 内存: $MEM)"
+        STATUS="${C_G}● 运行中${C_N} ${C_D}(PID: ${PID}, 内存: ${MEM})${C_N}"
     else
-        STATUS="${C_R}● 未运行${C_N}"
+        STATUS="${C_R}○ 未运行${C_N}"
     fi
     menu_title "SBOX 管理中心 · v${SCRIPT_VERSION}"
-    printf '  %s / %s / 核心 %s / JSON %s\n' \
-        "$(uname -m)" "$OS_TYPE/$INIT" "$(core_version)" "${JSON_ENGINE:-none}"
-    printf '  sing-box %b  |  解析策略 %s\n' "$STATUS" "$(strategy_label "$STRATEGY")"
+    printf '  %b%s%b %b/%b %s %b/%b 核心 %b%s%b %b/%b JSON %s\n' \
+        "$C_W" "$(uname -m)" "$C_N" "$C_D" "$C_N" "$OS_TYPE/$INIT" "$C_D" "$C_N" "$C_W" "$(core_version)" "$C_N" "$C_D" "$C_N" "${JSON_ENGINE:-none}"
+    render_mem_bar
+    printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
+        "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
     menu_section "主机公网出口"
-    printf '  IPv4 %s  |  IPv6 %s\n' "${IPV4:-无}" "${IPV6:-无}"
+    printf '  %bIPv4%b %b%s%b  %b|%b  %bIPv6%b %b%s%b\n' \
+        "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
     menu_section "WARP 出口"
     warp_show_channel_summary
     menu_section "当前节点"
@@ -5566,47 +5850,99 @@ show_header() {
     line
 }
 
+menu_node_mgmt() {
+    while true; do
+        menu_title "节点管理"
+        menu_option 1 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
+        menu_option 2 "修改节点参数"
+        menu_option 3 "删除节点"
+        menu_option 4 "配置 WS 的 Cloudflare Origin TLS"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) menu_add_node; return 0 ;;
+            2) menu_modify_node; return 0 ;;
+            3) menu_delete_node; return 0 ;;
+            4) menu_tls_setup; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_service_core() {
+    while true; do
+        menu_title "服务与核心"
+        menu_option 1 "sing-box 服务控制与日志"
+        menu_option 2 "切换 DNS 解析策略"
+        menu_option 3 "更新 sing-box 核心"
+        menu_option 4 "检查与修复开机自启及模板体检"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) menu_service; return 0 ;;
+            2) menu_strategy; return 0 ;;
+            3) update_core; pause; return 0 ;;
+            4) repair_autostart; pause; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_network_tools() {
+    while true; do
+        menu_title "网络工具"
+        menu_option 1 "Cloudflare 测速"
+        menu_option 2 "重新探测主机 IP"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-2]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) cf_speedtest; pause; return 0 ;;
+            2) detect_ip force; warp_invalidate_exit_ip_cache; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
+menu_system_maint() {
+    while true; do
+        menu_title "系统维护"
+        menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
+        menu_option 2 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_option 0 "返回主菜单"
+        ask "请选择 [0-2]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) update_self; pause; return 0 ;;
+            2) uninstall_all && exit 0; pause; return 0 ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入" ;;
+        esac
+    done
+}
+
 main_menu() {
     detect_ip
     while true; do
         show_header
         menu_title "主菜单"
-        menu_section "节点管理"
-        menu_option 1 "查看 / 导出节点链接"
-        menu_option 2 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
-        menu_option 3 "修改节点参数"
-        menu_option 4 "删除节点"
-        menu_option 5 "配置 WS 的 Cloudflare Origin TLS"
-        menu_section "基础与服务"
-        menu_option 6 "切换 DNS 解析策略"
-        menu_option 7 "sing-box 服务控制与日志"
-        menu_option 8 "更新 sing-box 核心"
-        menu_option 9 "检查 / 修复开机自启"
-        menu_section "网络与出口"
-        menu_option 10 "管理 WARP 出口（WireGuard / MASQUE 双模）"
-        menu_option 11 "Cloudflare 测速"
-        menu_option 12 "重新探测主机 IP"
-        menu_section "系统"
-        menu_option 13 "卸载 sing-box"
-        menu_option 14 "更新 sbox 管理脚本"
+        menu_option 1 "导出链接" "查看与导出全部节点链接"
+        menu_option 2 "节点管理" "新增 / 修改 / 删除 / Origin TLS"
+        menu_option 3 "WARP出口" "WireGuard / MASQUE 双模管理"
+        menu_option 4 "服务核心" "启停日志 / DNS / 更新 / 自启"
+        menu_option 5 "网络工具" "Cloudflare 测速 / 重探主机 IP"
+        menu_option 6 "系统维护" "更新 sbox 脚本 / 卸载 sing-box"
         menu_option 0 "退出"
         line
-        ask "请输入数字 [0-14]: "
+        ask "请输入数字 [0-6]: "
         case "$REPLY" in
             1) show_links_menu; pause ;;
-            2) menu_add_node ;;
-            3) menu_modify_node ;;
-            4) menu_delete_node ;;
-            5) menu_tls_setup ;;
-            6) menu_strategy ;;
-            7) menu_service ;;
-            8) update_core; pause ;;
-            9) repair_autostart; pause ;;
-            10) run_warp_setup; warp_invalidate_exit_ip_cache ;;
-            11) cf_speedtest; pause ;;
-            12) detect_ip force; warp_invalidate_exit_ip_cache ;;
-            13) uninstall_all && exit 0; pause ;;
-            14) update_self; pause ;;
+            2) menu_node_mgmt ;;
+            3) run_warp_setup; warp_invalidate_exit_ip_cache ;;
+            4) menu_service_core ;;
+            5) menu_network_tools ;;
+            6) menu_system_maint ;;
             0|q|Q) exit 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -5671,7 +6007,7 @@ do_install() {
                 1) add_hy2_node_flow 1 || exit 1 ;;
                 2) add_ws_node_flow 1 || exit 1 ;;
                 3) add_reality_node_flow 1 || exit 1 ;;
-                *) info "ℹ️ 已跳过节点创建，稍后可在菜单选 2 新增节点。" ;;
+                *) info "ℹ️ 已跳过节点创建，稍后可在菜单 [2] 节点管理 中新增节点。" ;;
             esac
         else
             add_hy2_node_flow 0 "443" "" "deb.debian.org" "" || exit 1
@@ -5706,6 +6042,11 @@ if is_installed; then
         list)  list_nodes_brief; exit 0 ;;
         speed) shift; cf_speedtest "$@"; exit $? ;;
         warp)  shift; warp_command "$@"; exit $? ;;
+        __post_update)
+            check_and_migrate_services
+            pause
+            main_menu
+            ;;
         *)     main_menu ;;
     esac
 else
