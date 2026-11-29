@@ -34,7 +34,9 @@ calc_gomemlimit() {
         [ "${_kb:-0}" -gt 0 ] && _mib=$((_kb / 1024))
     fi
 
-    if [ "$_mib" -gt 0 ] && [ "$_mib" -le 1024 ]; then
+    if [ "$_mib" -gt 0 ] && [ "$_mib" -le 192 ]; then
+        echo "54MiB"
+    elif [ "$_mib" -gt 192 ] && [ "$_mib" -le 1024 ]; then
         _half=$((_mib / 2))
         [ "$_half" -ge 48 ] || _half=48
         echo "${_half}MiB"

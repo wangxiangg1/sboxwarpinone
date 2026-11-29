@@ -1626,8 +1626,12 @@ run_warp_setup() {
         _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_warp_choice" in
             1)
-                _mq_arch_sel=$(masque_choose_arch_menu) || { info "已取消"; pause; return 0; }
-                masque_install "$_mq_arch_sel"
+                if ! masque_choose_arch_menu; then
+                    info "已取消"
+                    pause
+                    return 0
+                fi
+                masque_install "$MASQUE_ARCH_SEL"
                 pause
                 ;;
             2) masque_status; pause ;;
@@ -1685,8 +1689,12 @@ run_warp_setup() {
             pause
             ;;
         7)
-            _mq_arch_sel=$(masque_choose_arch_menu) || { info "已取消"; pause; return 0; }
-            masque_install "$_mq_arch_sel"
+            if ! masque_choose_arch_menu; then
+                info "已取消"
+                pause
+                return 0
+            fi
+            masque_install "$MASQUE_ARCH_SEL"
             pause
             ;;
         0|q|Q) return 0 ;;

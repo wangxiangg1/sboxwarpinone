@@ -214,20 +214,34 @@ masque_total_mem_mib() {
     fi
 }
 
-# 输出格式: "<GOMEMLIMIT>|<MemoryHigh>|<MemoryMax>"
+# 输出格式: "<GOMEMLIMIT>|<GOGC>|<MemoryHigh>|<MemoryMax>"
 masque_calc_mem_tier() {
     _mq_role="${1:-single}"
     _mq_mem=$(masque_total_mem_mib)
     if [ "$_mq_mem" -le 192 ]; then
         case "$_mq_role" in
-            dual-main)   printf '20MiB|28M|42M\n' ;;
-            dual-backup) printf '16MiB|24M|36M\n' ;;
-            *)           printf '24MiB|32M|48M\n' ;;
+            dual-main)   printf '34MiB|100|42M|54M\n' ;;
+            dual-backup) printf '16MiB|50|24M|34M\n' ;;
+            *)           printf '40MiB|100|48M|64M\n' ;;
         esac
     elif [ "$_mq_mem" -le 384 ]; then
-        printf '40MiB|48M|64M\n'
+        case "$_mq_role" in
+            dual-main)   printf '48MiB|100|60M|80M\n' ;;
+            dual-backup) printf '20MiB|50|28M|40M\n' ;;
+            *)           printf '56MiB|100|68M|92M\n' ;;
+        esac
+    elif [ "$_mq_mem" -le 768 ]; then
+        case "$_mq_role" in
+            dual-main)   printf '64MiB|100|80M|112M\n' ;;
+            dual-backup) printf '28MiB|50|36M|52M\n' ;;
+            *)           printf '80MiB|100|96M|128M\n' ;;
+        esac
     else
-        printf '64MiB|80M|112M\n'
+        case "$_mq_role" in
+            dual-main)   printf '96MiB|100|128M|192M\n' ;;
+            dual-backup) printf '36MiB|100|48M|64M\n' ;;
+            *)           printf '112MiB|100|144M|224M\n' ;;
+        esac
     fi
 }
 
@@ -309,8 +323,9 @@ masque_write_one_systemd() {
     _mq_exec="$3"
     _mq_tier="$4"
     _mq_gomem=$(printf '%s' "$_mq_tier" | cut -d'|' -f1)
-    _mq_mhigh=$(printf '%s' "$_mq_tier" | cut -d'|' -f2)
-    _mq_mmax=$(printf '%s' "$_mq_tier" | cut -d'|' -f3)
+    _mq_gogc=$(printf '%s' "$_mq_tier" | cut -d'|' -f2)
+    _mq_mhigh=$(printf '%s' "$_mq_tier" | cut -d'|' -f3)
+    _mq_mmax=$(printf '%s' "$_mq_tier" | cut -d'|' -f4)
 
     cat > "/etc/systemd/system/${_mq_svc}.service" <<EOF
 [Unit]
@@ -323,7 +338,7 @@ Before=sing-box.service
 Type=simple
 User=root
 Environment="GOMEMLIMIT=${_mq_gomem}"
-Environment="GOGC=50"
+Environment="GOGC=${_mq_gogc}"
 ExecStart=${_mq_exec}
 Restart=always
 RestartSec=3
@@ -347,13 +362,14 @@ masque_write_one_openrc() {
     _mq_conf="$3"
     _mq_subargs="$4"
     _mq_gomem="$5"
+    _mq_gogc="$6"
 
     cat > "/etc/init.d/${_mq_svc}" <<EOF
 #!/sbin/openrc-run
 name="${_mq_svc}"
 description="${_mq_desc}"
 export GOMEMLIMIT="${_mq_gomem}"
-export GOGC="50"
+export GOGC="${_mq_gogc}"
 command="${MASQUE_BIN}"
 command_args="-c ${_mq_conf} ${_mq_subargs}"
 supervisor="supervise-daemon"
@@ -429,13 +445,15 @@ EOF
             ;;
         openrc)
             _mq_gomem_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f1)
+            _mq_gogc_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f2)
             _mq_sub_main=$(masque_openrc_subargs "main" "$MASQUE_ARCH" "$MASQUE_PORT_MAIN")
-            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main"
+            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main" "$_mq_gogc_main"
             rc-update add sbox-usque default >/dev/null 2>&1 || true
             if [ "$MASQUE_ARCH" = "dual" ]; then
                 _mq_gomem_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f1)
+                _mq_gogc_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f2)
                 _mq_sub_bak=$(masque_openrc_subargs "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
-                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak"
+                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak" "$_mq_gogc_bak"
                 rc-update add sbox-usque-backup default >/dev/null 2>&1 || true
             else
                 if [ -f /etc/init.d/sbox-usque-backup ]; then
@@ -855,12 +873,39 @@ masque_install() (
     masque_install_body "$_mq_arch_arg"
 )
 
+masque_read_svc_mem_gc() {
+    _mq_svc="$1"
+    _mq_fallback="$2"
+    _mq_f_gomem=$(printf '%s' "$_mq_fallback" | cut -d'|' -f1)
+    _mq_f_gogc=$(printf '%s' "$_mq_fallback" | cut -d'|' -f2)
+    _mq_r_gomem=""
+    _mq_r_gogc=""
+    if [ -f "/etc/systemd/system/${_mq_svc}.service" ]; then
+        _mq_r_gomem=$(sed -n 's/^Environment="GOMEMLIMIT=\([^"]*\)"/\1/p' "/etc/systemd/system/${_mq_svc}.service" 2>/dev/null | head -n1)
+        _mq_r_gogc=$(sed -n 's/^Environment="GOGC=\([^"]*\)"/\1/p' "/etc/systemd/system/${_mq_svc}.service" 2>/dev/null | head -n1)
+    elif [ -f "/etc/init.d/${_mq_svc}" ]; then
+        _mq_r_gomem=$(sed -n 's/^export GOMEMLIMIT="\([^"]*\)"/\1/p' "/etc/init.d/${_mq_svc}" 2>/dev/null | head -n1)
+        _mq_r_gogc=$(sed -n 's/^export GOGC="\([^"]*\)"/\1/p' "/etc/init.d/${_mq_svc}" 2>/dev/null | head -n1)
+    fi
+    printf '%s|%s\n' "${_mq_r_gomem:-$_mq_f_gomem}" "${_mq_r_gogc:-$_mq_f_gogc}"
+}
+
 masque_status() {
     warp_load_mode_env
     menu_title "WARP MASQUE (usque) 状态"
     printf '  运行架构  %s\n' "$(masque_arch_label "$MASQUE_ARCH")"
     _mq_mem=$(masque_total_mem_mib)
-    printf '  内存检测  %s MiB (GOGC=50)\n' "$_mq_mem"
+    printf '  内存检测  %s MiB\n' "$_mq_mem"
+
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
+        _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
+        printf '  内存配额  主路 %s (GOGC=%s) | 备路 %s (GOGC=%s)\n' \
+            "${_mq_mg%%|*}" "${_mq_mg##*|}" "${_mq_bg%%|*}" "${_mq_bg##*|}"
+    else
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
+        printf '  内存配额  单路 %s (GOGC=%s)\n' "${_mq_mg%%|*}" "${_mq_mg##*|}"
+    fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
     _mq_p1=$(masque_probe_port "$MASQUE_PORT_MAIN")
@@ -960,6 +1005,7 @@ masque_uninstall() (
 )
 
 masque_choose_arch_menu() {
+    MASQUE_ARCH_SEL=""
     menu_title "选择 MASQUE 运行架构"
     echo "  提示：dual 主路与 l4-socks 仅转发 TCP（性能最高）；需转发 UDP 时请选单路 socks。"
     menu_option 1 "双路异构热备（推荐默认：l4-socks主 + socks--http2备，实测空载合计 ~19MB）"
@@ -969,10 +1015,10 @@ masque_choose_arch_menu() {
     menu_option 0 "取消"
     ask "请选择 [0-4] (默认 1): "
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-        ""|1) printf 'dual\n' ;;
-        2)    printf 'l4-socks\n' ;;
-        3)    printf 'socks\n' ;;
-        4)    printf 'socks-http2\n' ;;
+        ""|1) MASQUE_ARCH_SEL="dual" ;;
+        2)    MASQUE_ARCH_SEL="l4-socks" ;;
+        3)    MASQUE_ARCH_SEL="socks" ;;
+        4)    MASQUE_ARCH_SEL="socks-http2" ;;
         *)    return 1 ;;
     esac
 }

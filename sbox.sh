@@ -39,7 +39,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -1098,7 +1098,9 @@ calc_gomemlimit() {
         [ "${_kb:-0}" -gt 0 ] && _mib=$((_kb / 1024))
     fi
 
-    if [ "$_mib" -gt 0 ] && [ "$_mib" -le 1024 ]; then
+    if [ "$_mib" -gt 0 ] && [ "$_mib" -le 192 ]; then
+        echo "54MiB"
+    elif [ "$_mib" -gt 192 ] && [ "$_mib" -le 1024 ]; then
         _half=$((_mib / 2))
         [ "$_half" -ge 48 ] || _half=48
         echo "${_half}MiB"
@@ -4141,8 +4143,12 @@ run_warp_setup() {
         _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_warp_choice" in
             1)
-                _mq_arch_sel=$(masque_choose_arch_menu) || { info "已取消"; pause; return 0; }
-                masque_install "$_mq_arch_sel"
+                if ! masque_choose_arch_menu; then
+                    info "已取消"
+                    pause
+                    return 0
+                fi
+                masque_install "$MASQUE_ARCH_SEL"
                 pause
                 ;;
             2) masque_status; pause ;;
@@ -4200,8 +4206,12 @@ run_warp_setup() {
             pause
             ;;
         7)
-            _mq_arch_sel=$(masque_choose_arch_menu) || { info "已取消"; pause; return 0; }
-            masque_install "$_mq_arch_sel"
+            if ! masque_choose_arch_menu; then
+                info "已取消"
+                pause
+                return 0
+            fi
+            masque_install "$MASQUE_ARCH_SEL"
             pause
             ;;
         0|q|Q) return 0 ;;
@@ -4484,20 +4494,34 @@ masque_total_mem_mib() {
     fi
 }
 
-# 输出格式: "<GOMEMLIMIT>|<MemoryHigh>|<MemoryMax>"
+# 输出格式: "<GOMEMLIMIT>|<GOGC>|<MemoryHigh>|<MemoryMax>"
 masque_calc_mem_tier() {
     _mq_role="${1:-single}"
     _mq_mem=$(masque_total_mem_mib)
     if [ "$_mq_mem" -le 192 ]; then
         case "$_mq_role" in
-            dual-main)   printf '20MiB|28M|42M\n' ;;
-            dual-backup) printf '16MiB|24M|36M\n' ;;
-            *)           printf '24MiB|32M|48M\n' ;;
+            dual-main)   printf '34MiB|100|42M|54M\n' ;;
+            dual-backup) printf '16MiB|50|24M|34M\n' ;;
+            *)           printf '40MiB|100|48M|64M\n' ;;
         esac
     elif [ "$_mq_mem" -le 384 ]; then
-        printf '40MiB|48M|64M\n'
+        case "$_mq_role" in
+            dual-main)   printf '48MiB|100|60M|80M\n' ;;
+            dual-backup) printf '20MiB|50|28M|40M\n' ;;
+            *)           printf '56MiB|100|68M|92M\n' ;;
+        esac
+    elif [ "$_mq_mem" -le 768 ]; then
+        case "$_mq_role" in
+            dual-main)   printf '64MiB|100|80M|112M\n' ;;
+            dual-backup) printf '28MiB|50|36M|52M\n' ;;
+            *)           printf '80MiB|100|96M|128M\n' ;;
+        esac
     else
-        printf '64MiB|80M|112M\n'
+        case "$_mq_role" in
+            dual-main)   printf '96MiB|100|128M|192M\n' ;;
+            dual-backup) printf '36MiB|100|48M|64M\n' ;;
+            *)           printf '112MiB|100|144M|224M\n' ;;
+        esac
     fi
 }
 
@@ -4579,8 +4603,9 @@ masque_write_one_systemd() {
     _mq_exec="$3"
     _mq_tier="$4"
     _mq_gomem=$(printf '%s' "$_mq_tier" | cut -d'|' -f1)
-    _mq_mhigh=$(printf '%s' "$_mq_tier" | cut -d'|' -f2)
-    _mq_mmax=$(printf '%s' "$_mq_tier" | cut -d'|' -f3)
+    _mq_gogc=$(printf '%s' "$_mq_tier" | cut -d'|' -f2)
+    _mq_mhigh=$(printf '%s' "$_mq_tier" | cut -d'|' -f3)
+    _mq_mmax=$(printf '%s' "$_mq_tier" | cut -d'|' -f4)
 
     cat > "/etc/systemd/system/${_mq_svc}.service" <<EOF
 [Unit]
@@ -4593,7 +4618,7 @@ Before=sing-box.service
 Type=simple
 User=root
 Environment="GOMEMLIMIT=${_mq_gomem}"
-Environment="GOGC=50"
+Environment="GOGC=${_mq_gogc}"
 ExecStart=${_mq_exec}
 Restart=always
 RestartSec=3
@@ -4617,13 +4642,14 @@ masque_write_one_openrc() {
     _mq_conf="$3"
     _mq_subargs="$4"
     _mq_gomem="$5"
+    _mq_gogc="$6"
 
     cat > "/etc/init.d/${_mq_svc}" <<EOF
 #!/sbin/openrc-run
 name="${_mq_svc}"
 description="${_mq_desc}"
 export GOMEMLIMIT="${_mq_gomem}"
-export GOGC="50"
+export GOGC="${_mq_gogc}"
 command="${MASQUE_BIN}"
 command_args="-c ${_mq_conf} ${_mq_subargs}"
 supervisor="supervise-daemon"
@@ -4699,13 +4725,15 @@ EOF
             ;;
         openrc)
             _mq_gomem_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f1)
+            _mq_gogc_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f2)
             _mq_sub_main=$(masque_openrc_subargs "main" "$MASQUE_ARCH" "$MASQUE_PORT_MAIN")
-            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main"
+            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main" "$_mq_gogc_main"
             rc-update add sbox-usque default >/dev/null 2>&1 || true
             if [ "$MASQUE_ARCH" = "dual" ]; then
                 _mq_gomem_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f1)
+                _mq_gogc_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f2)
                 _mq_sub_bak=$(masque_openrc_subargs "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
-                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak"
+                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak" "$_mq_gogc_bak"
                 rc-update add sbox-usque-backup default >/dev/null 2>&1 || true
             else
                 if [ -f /etc/init.d/sbox-usque-backup ]; then
@@ -5125,12 +5153,39 @@ masque_install() (
     masque_install_body "$_mq_arch_arg"
 )
 
+masque_read_svc_mem_gc() {
+    _mq_svc="$1"
+    _mq_fallback="$2"
+    _mq_f_gomem=$(printf '%s' "$_mq_fallback" | cut -d'|' -f1)
+    _mq_f_gogc=$(printf '%s' "$_mq_fallback" | cut -d'|' -f2)
+    _mq_r_gomem=""
+    _mq_r_gogc=""
+    if [ -f "/etc/systemd/system/${_mq_svc}.service" ]; then
+        _mq_r_gomem=$(sed -n 's/^Environment="GOMEMLIMIT=\([^"]*\)"/\1/p' "/etc/systemd/system/${_mq_svc}.service" 2>/dev/null | head -n1)
+        _mq_r_gogc=$(sed -n 's/^Environment="GOGC=\([^"]*\)"/\1/p' "/etc/systemd/system/${_mq_svc}.service" 2>/dev/null | head -n1)
+    elif [ -f "/etc/init.d/${_mq_svc}" ]; then
+        _mq_r_gomem=$(sed -n 's/^export GOMEMLIMIT="\([^"]*\)"/\1/p' "/etc/init.d/${_mq_svc}" 2>/dev/null | head -n1)
+        _mq_r_gogc=$(sed -n 's/^export GOGC="\([^"]*\)"/\1/p' "/etc/init.d/${_mq_svc}" 2>/dev/null | head -n1)
+    fi
+    printf '%s|%s\n' "${_mq_r_gomem:-$_mq_f_gomem}" "${_mq_r_gogc:-$_mq_f_gogc}"
+}
+
 masque_status() {
     warp_load_mode_env
     menu_title "WARP MASQUE (usque) 状态"
     printf '  运行架构  %s\n' "$(masque_arch_label "$MASQUE_ARCH")"
     _mq_mem=$(masque_total_mem_mib)
-    printf '  内存检测  %s MiB (GOGC=50)\n' "$_mq_mem"
+    printf '  内存检测  %s MiB\n' "$_mq_mem"
+
+    if [ "$MASQUE_ARCH" = "dual" ]; then
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
+        _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
+        printf '  内存配额  主路 %s (GOGC=%s) | 备路 %s (GOGC=%s)\n' \
+            "${_mq_mg%%|*}" "${_mq_mg##*|}" "${_mq_bg%%|*}" "${_mq_bg##*|}"
+    else
+        _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "single")")
+        printf '  内存配额  单路 %s (GOGC=%s)\n' "${_mq_mg%%|*}" "${_mq_mg##*|}"
+    fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
     _mq_p1=$(masque_probe_port "$MASQUE_PORT_MAIN")
@@ -5230,6 +5285,7 @@ masque_uninstall() (
 )
 
 masque_choose_arch_menu() {
+    MASQUE_ARCH_SEL=""
     menu_title "选择 MASQUE 运行架构"
     echo "  提示：dual 主路与 l4-socks 仅转发 TCP（性能最高）；需转发 UDP 时请选单路 socks。"
     menu_option 1 "双路异构热备（推荐默认：l4-socks主 + socks--http2备，实测空载合计 ~19MB）"
@@ -5239,54 +5295,12 @@ masque_choose_arch_menu() {
     menu_option 0 "取消"
     ask "请选择 [0-4] (默认 1): "
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-        ""|1) printf 'dual\n' ;;
-        2)    printf 'l4-socks\n' ;;
-        3)    printf 'socks\n' ;;
-        4)    printf 'socks-http2\n' ;;
+        ""|1) MASQUE_ARCH_SEL="dual" ;;
+        2)    MASQUE_ARCH_SEL="l4-socks" ;;
+        3)    MASQUE_ARCH_SEL="socks" ;;
+        4)    MASQUE_ARCH_SEL="socks-http2" ;;
         *)    return 1 ;;
     esac
-}
-
-# === [embedded: origin.age] ===
-write_embedded_origin_age() {
-    cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
------BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA0eUQrWnJNNmhXUDgyOFIz
-NW1RT0JnIDE0ClZsaGFGcDVOT29Nc1JEVVk3R2dxMGQ1THJRT2U2N2FqL0JQNlNU
-Y0dJSVUKLS0tIElaMjljZHBBMzh4TFRTZDV3Z0x3STVPajEyZy9aRUYxNUlOMkVD
-TjBSc0UKxLkB3jluH0Yxjbgt+BImE85sNolJ2cMKUUv8kkatzg8Hn0tU11afIMCX
-o3RNmUuSm9n441SNOcpHMiwdWSvyoNb5hTzKgppAm5CXh0rC9PpIxNnRuNb0Y/wY
-HTrfG1NI6Wb/7xzo+o2ijbmOjIdIGNXzB8/I040w+S+61pVmMvA4sbU1v5FnbiMp
-jpRoej+7efjXqeVJnPS3mVZdCdGcMwcyy+DlSelv7QHSq3yG/80GjJOam2vCCUjs
-ZeYIGtT74h8bCxlUvG2630xhWwslwAxQY7dODdasy+/LTkm/kvtkO1xyWIq1R+zF
-++QBvvKm/VfiNpAJxu0vNQu24QHLJZyZ/sc54wQq5FCq91L9O0b0oAcAPMC43E2v
-kKJO79Z6g18BlrX9rPWwthP65iHOdi0h4Jg2AlOKTiBdIuwWXYXZn0MtgwTdozm/
-XSkma8nM0p6tCHt0ZyVSGrfAFpA3pJbuP+PVuUAv+hD7HmQOCKIFIGwKc0keT92l
-KOWWJRkdpFMMEAM05gnct/b3jTlRLV873NrlFX0/UpFH45lcuU8acP1ra3bQk8Fj
-2Cyuq6BLeWdCsp601vibbVqW07njCBToV+5xoEnCrFzlrcNy/EPPuonokz1lplAY
-V4PwYwV4Cxy69w4aE7lzhaVRaxTV2Hv9UIAqNHKyy99EmFL+sm5ZRzbABq/Eqwdj
-RSoOxDH5JUtauG3mHdXF5UlzLbaJAFfEhHiIFWeKNIAOIBHqpGIwmRuk42BuDBdG
-yL7i/BPzT20QUYgCMOYxiwL96byxKiXYXJx4ap9c3oIpgejaM2eUiiNL396MY0IX
-/E6Qo9n5DbUCt6vGPEI8fo8YwJfr/zWf9qKpDHPuhWPF7WDAqwVfERohwKCSACF9
-MVwaNBQ8chJdJ+S28nzMJxyUNsZNWTnfOI5bMUgT4y/8W8CKWRzByjOymd/fUcbh
-PZ8c2tQSF/ZONHOCrr9bebZgKJymoKohPHjxb+YyFjRguV4tKJGBfzNwHfZvN+4k
-3W67muZJlvcVRrgz+Qes9ndVoeAhEEBUoRmgbDtoFdZomhce+3IxSNlPbcReWN3W
-jj4THTLyQ0Z9H/LuIT/oF4fgRvVR3gOIQtIV/qB3Vv1ecFuMcoHA1bSyMS3B47xy
-cF8dwIRs3eVMHDBSS/TTW9lQDGB2iYHJpQ4LTseMbZSMiJFaZiFOU0h0oo7HNbcI
-DBVDnUN0hSAPMJ3oaEHfU/OlM3NMHezSOKbSk2OcP2TC5Z+LkNe3pzoJvS5zKOTW
-Q4DH/388/PhDLM5u3ace8VPZciC7JE77XK2pWHTZOHLGSIfpiHbhk5rico4X7QeO
-FY54EXNvm6miq42r52dgIGKlU4SphlhOUAlyzRTimGJ4e1HschO1ElG6eV6pIZIL
-KRF/ZNjVj6P0f9xiMmrHAxTTH03BdwCYuNXisGvMTDPK7Vp7Gmd0K51roPaLrbdF
-EwEPnqxdeo0qsNubzJoKhmH6FbfqCVNZUNfJf9TTmLbEzsQxn0+wAfpVcguNeNaT
-DjnphxK7DbCTN3UcA5luteH5BlLhjWbPRWnLKHcuGI5wZmnCRgOfWWVDOf4jgBrg
-4YhtuMy2dIzrcgfIobsfCPT0xApQWoAPSnEPQzBLJqZYGZPyyLejeER8EpQQ5+i+
-ZLD6XvDTqjrIwvwbaIDrMtUKryyjrxBIiFNO5tXbjPbD0m/RK2Vf83FVWW1jt0TJ
-wxY7qKs+KoT8pBoTwEh8zoYzwwU/VeMAC3TjM0J3dzM3O1Ej3FPAjriuVNl8KyqV
-ACZ7HRMLXZDa9kVg1/qQZx6gC/72GUHjOO/t/iZyk0WjcQalIbvicz+H/jYyhkMM
-w3JhE0XriqVsXAFPGezArJ54HD2JX8uNAv6i7AD04tR9KhasBdReK11gQ3JplptJ
-VPEJtAsUVJR77fwVmQDdqyMls4yu
------END AGE ENCRYPTED FILE-----
-__EMBEDDED_ORIGIN_AGE_EOF__
 }
 
 # === [module: 90_main.sh] ===
