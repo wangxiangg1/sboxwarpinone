@@ -648,6 +648,70 @@ yt_guard_badge() {
     fi
 }
 
+yt_guard_show_home_summary() {
+    if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
+        return 0
+    fi
+    _yt_int=$(yt_guard_state_get "YT_GUARD_INTERVAL" "$YT_GUARD_DEFAULT_INTERVAL")
+    _yt_now=$(date +%s)
+    if yt_guard_is_enabled; then
+        _yt_sched_ok=1
+        case "$(yt_guard_schedule_type)" in
+            openrc-cron)
+                command -v rc-service >/dev/null 2>&1 && ! rc-service crond status >/dev/null 2>&1 && _yt_sched_ok=0
+                ;;
+            systemd-timer)
+                command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet "${YT_GUARD_TIMER_NAME}.timer" 2>/dev/null && _yt_sched_ok=0
+                ;;
+        esac
+        _yt_in_cool=0
+        if [ "$WARP_MODE" = "masque" ]; then
+            _yt_bchs="mq_main mq_backup"
+        else
+            _yt_bchs="wg1 wg2 wg3"
+        fi
+        for _yt_ch in $_yt_bchs; do
+            _yt_cu=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
+            case "$_yt_cu" in ''|*[!0-9]*) _yt_cu=0 ;; esac
+            if [ "$_yt_cu" -gt "$_yt_now" ]; then
+                _yt_in_cool=1
+                break
+            fi
+        done
+        if [ "$_yt_sched_ok" -eq 1 ]; then
+            _yt_eff="${C_G}生效中${C_N}"
+        else
+            _yt_eff="${C_R}调度未运行${C_N}"
+        fi
+        [ "$_yt_in_cool" -eq 1 ] && _yt_eff="${_yt_eff} · ${C_Y}冷却中${C_N}"
+        _yt_state_txt="${C_G}● 已开启${C_N} ${C_D}(每 ${_yt_int}m · ${_yt_eff}${C_D})${C_N}"
+    else
+        _yt_state_txt="${C_D}○ 已关闭${C_N}"
+    fi
+
+    _yt_last=$(yt_guard_state_get "YT_GUARD_LAST_CHECK" "0")
+    _yt_last_str="从未"
+    case "$_yt_last" in
+        ''|*[!0-9]*|0) ;;
+        *) _yt_last_str=$(date -d "@$_yt_last" '+%H:%M:%S' 2>/dev/null || date -D '%s' -d "$_yt_last" '+%H:%M:%S' 2>/dev/null || printf '%s' "$_yt_last") ;;
+    esac
+    _yt_sum=$(yt_guard_state_get "YT_GUARD_LAST_SUMMARY" "")
+    if [ -n "$_yt_sum" ]; then
+        printf '  %b403 巡检%b   %b  %b|%b  %b上次 %s · %s%b\n' \
+            "$C_D" "$C_N" "$_yt_state_txt" "$C_L" "$C_N" "$C_D" "$_yt_last_str" "$_yt_sum" "$C_N"
+    else
+        printf '  %b403 巡检%b   %b  %b|%b  %b上次 %s%b\n' \
+            "$C_D" "$C_N" "$_yt_state_txt" "$C_L" "$C_N" "$C_D" "$_yt_last_str" "$C_N"
+    fi
+
+    _yt_last_log=""
+    if [ -f "$WARP_LOG" ]; then
+        _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | tail -n 1 || true)
+    fi
+    printf '  %b最近换IP%b   %b%s%b\n' \
+        "$C_D" "$C_N" "$C_D" "${_yt_last_log:-暂无换 IP 记录}" "$C_N"
+}
+
 yt_guard_status() {
     command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
     menu_title "YouTube IPv6 403 自动守护状态"

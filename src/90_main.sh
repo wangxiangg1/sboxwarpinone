@@ -145,6 +145,7 @@ show_header() {
         "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
     menu_section "WARP 出口"
     warp_show_channel_summary
+    command -v yt_guard_show_home_summary >/dev/null 2>&1 && yt_guard_show_home_summary
     menu_section "当前节点"
     list_nodes_brief || true
     line

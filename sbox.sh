@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.10"
+SCRIPT_VERSION="1.2.11"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -7059,6 +7059,70 @@ yt_guard_badge() {
     fi
 }
 
+yt_guard_show_home_summary() {
+    if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
+        return 0
+    fi
+    _yt_int=$(yt_guard_state_get "YT_GUARD_INTERVAL" "$YT_GUARD_DEFAULT_INTERVAL")
+    _yt_now=$(date +%s)
+    if yt_guard_is_enabled; then
+        _yt_sched_ok=1
+        case "$(yt_guard_schedule_type)" in
+            openrc-cron)
+                command -v rc-service >/dev/null 2>&1 && ! rc-service crond status >/dev/null 2>&1 && _yt_sched_ok=0
+                ;;
+            systemd-timer)
+                command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet "${YT_GUARD_TIMER_NAME}.timer" 2>/dev/null && _yt_sched_ok=0
+                ;;
+        esac
+        _yt_in_cool=0
+        if [ "$WARP_MODE" = "masque" ]; then
+            _yt_bchs="mq_main mq_backup"
+        else
+            _yt_bchs="wg1 wg2 wg3"
+        fi
+        for _yt_ch in $_yt_bchs; do
+            _yt_cu=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
+            case "$_yt_cu" in ''|*[!0-9]*) _yt_cu=0 ;; esac
+            if [ "$_yt_cu" -gt "$_yt_now" ]; then
+                _yt_in_cool=1
+                break
+            fi
+        done
+        if [ "$_yt_sched_ok" -eq 1 ]; then
+            _yt_eff="${C_G}生效中${C_N}"
+        else
+            _yt_eff="${C_R}调度未运行${C_N}"
+        fi
+        [ "$_yt_in_cool" -eq 1 ] && _yt_eff="${_yt_eff} · ${C_Y}冷却中${C_N}"
+        _yt_state_txt="${C_G}● 已开启${C_N} ${C_D}(每 ${_yt_int}m · ${_yt_eff}${C_D})${C_N}"
+    else
+        _yt_state_txt="${C_D}○ 已关闭${C_N}"
+    fi
+
+    _yt_last=$(yt_guard_state_get "YT_GUARD_LAST_CHECK" "0")
+    _yt_last_str="从未"
+    case "$_yt_last" in
+        ''|*[!0-9]*|0) ;;
+        *) _yt_last_str=$(date -d "@$_yt_last" '+%H:%M:%S' 2>/dev/null || date -D '%s' -d "$_yt_last" '+%H:%M:%S' 2>/dev/null || printf '%s' "$_yt_last") ;;
+    esac
+    _yt_sum=$(yt_guard_state_get "YT_GUARD_LAST_SUMMARY" "")
+    if [ -n "$_yt_sum" ]; then
+        printf '  %b403 巡检%b   %b  %b|%b  %b上次 %s · %s%b\n' \
+            "$C_D" "$C_N" "$_yt_state_txt" "$C_L" "$C_N" "$C_D" "$_yt_last_str" "$_yt_sum" "$C_N"
+    else
+        printf '  %b403 巡检%b   %b  %b|%b  %b上次 %s%b\n' \
+            "$C_D" "$C_N" "$_yt_state_txt" "$C_L" "$C_N" "$C_D" "$_yt_last_str" "$C_N"
+    fi
+
+    _yt_last_log=""
+    if [ -f "$WARP_LOG" ]; then
+        _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | tail -n 1 || true)
+    fi
+    printf '  %b最近换IP%b   %b%s%b\n' \
+        "$C_D" "$C_N" "$C_D" "${_yt_last_log:-暂无换 IP 记录}" "$C_N"
+}
+
 yt_guard_status() {
     command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
     menu_title "YouTube IPv6 403 自动守护状态"
@@ -7160,48 +7224,6 @@ yt_guard_command() {
             return 2
             ;;
     esac
-}
-
-# === [embedded: origin.age] ===
-write_embedded_origin_age() {
-    cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
------BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB5VFpDWllTVEZ5aFZvdHFX
-QTNpYzd3IDE0CmRLN2Y5YUhYcWI1WGtaK3JkMGt1OXQyWHlTYjFxS2JZdWRzNSt4
-VFpVbEUKLS0tIHp3YU9sbXg0YmFqekljbWdsblk5c1hrOU5TUTkxS2RVWXF3d2Mz
-dlJFRGMKQz/QvCNUMYxFf6YP09FKpkTsD121B1sRHlv8iBBze8nmZs/D5KY0XIWf
-AXm0ToL5MhwRL3POpo7goU8qWJuselaGnmyyIyPfPZOKMFTyWNHheTIY1KyBrLNl
-cWTRFMAcEHBEgkiVF1e67QHuwljpNTxNW/QzrskYBiSTNf6R+Ue0QAyQ1oyzdTGD
-GlmrUlHt+4H4nwLLJTlHzMEF1Lx2nbZbRDlfY81BVF0G5kNIci2mYB1iTPasG+WT
-Kllzl2/mXHj+nCTFs9VQlH+8N7tV0W2kvaNPezLZ/z1NqfiH5I5IJvDfj9Zh1Z+9
-unyV2PTj7b8n686epkCpIS7xjiDZnm6uCGoJeJ43BWyqx4vIdUUhIJkCgpW1Yrtt
-gBGXVBDQV4TnlH9EMeo2gogIL0tnvaWzfmN1sP97FtgfcQAozbTgxYRWzVu+9+Oq
-4sz+HK73R4QIA1TipU5U0Z7N/kVxl5J+0PBuD5/395piX/DtBOXas/W4Cv0p6283
-3CXaap5H/vafel6OIFhpeBXiOFv0DEU68JEPXk7r5XJPTcs4YgOPojklB3y5Idv8
-j0yMW/wf1Kf0AcLF4JJxZVCs9KaVfbuMIqgChcrmnkceFIqQk0T4NleNoGEA0+8J
-QoWSlsl8POAUjVnqKiqHc+WngYPpXiGn/fvjRVZqNywt0Iz1KWve1/4Zje23LcuF
-Xht5zxFDYPD1LApDsKDWOFK2gPZ6xoWdra+mKhCrqLjTHlwOe3//5Ko9agjmUy4H
-SqUYMlo+B4Q8g1Ny/QeB0e15bG8WlOcbHDL5jBrIqx1Td8NPWU/w8DwlRUz/se/q
-kPDM+EcjO5VZPrqsb9CGT0h7A/0CvQDlQIP5JyBcKqYYfVz39bVZroQoigCfE3Q5
-4nofzCyMXAbedb97oUpebRd/+UhRGtiOtB9z290Cwbnv5Akd+Zsc1i8RGuIYx0Kp
-+YKlKJdpDIamKMuyeMZANPJuq96edctWlWR4UcSCLoigmEpRRJ5acQYrsTp6ZJNA
-FU8+DpLx4jnyGVl1UuygA5NfQ8GGjrlgJvMXRj/Ob5CesOW+rnUkjYSAhZM60YiO
-v7D0o5YYJvVKyN121dTBkGSMsSV6CshTBB7Cy0eHEdZpMe5Pttvw8aIFyXgIGHpT
-P9QzUIfDaoh8z/1qXNE8XwyMvF4Ll7PBlsap+OgppZ9pDPrqSHuzFD4SGQfsfAbx
-mgMt6tM9po87q1qr7wc/niYLwgP1MGvuXLdwFGWVI4apYOkvxVU0L9W9Cz4qgKvE
-yPKVCoZhieP1ja8OFIt6+pJMlB+txqgxjgXgbHLmMeveNlRZpV05FuqzfvNqp9RG
-2b5IeApz/+4m06Ln8/FBNCDteQYOlwgzQgvp70SxQ1sEFbSbzRkMtsDZ5E3Z+bay
-jwu+t+ZGiHQBb8jgxsyz/5I4y/uR6RowtzZijmbuUkw/VNM9dWIkpObDLNmin74O
-htPluH+Vcigkyrdew2Kq7RVZ2dlZ2HEr4jWfoTuz2iZApLMiJfg6TUuvjTsIdz9P
-nQUNwoTSrrj2XOfF9nZELd9ktuEMoURUQuWFbk/e/a3ZwEPQRPT79ckz7FGf1BmF
-foep35thq7In9hjiJsvYw3CRPmTROEtnoff2whRgWON0rZ1iWjYjvr3/RxA5zSYw
-bB8l3Yx7ZQA/ymeORp4ICIgNe2V3lVXcz8bF3KpuHOo2/dKKqXjXe07WIg6xtNcy
-PYP5gtsTXdTqoi6pFeCVztDft47pSgAPTG/fgmWYVa5oMZuzLeJk2tRtN3PDqf8n
-bfsBWsux8H7D5c0i2tfIMEr+f8TM148tO7xcFZS+DLg7QJ5yLhd3phI2qm9p8E2K
-kQJIGdlRdz/NVqFlnQSCuvfXZfHweVacVgKdNB2yAd1X1vQnbssh86z0RsxvMRT+
-lbXEFYG5Gra0k9naAHo2xEx9IPTK
------END AGE ENCRYPTED FILE-----
-__EMBEDDED_ORIGIN_AGE_EOF__
 }
 
 # === [module: 90_main.sh] ===
@@ -7352,6 +7374,7 @@ show_header() {
         "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
     menu_section "WARP 出口"
     warp_show_channel_summary
+    command -v yt_guard_show_home_summary >/dev/null 2>&1 && yt_guard_show_home_summary
     menu_section "当前节点"
     list_nodes_brief || true
     line
