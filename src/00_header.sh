@@ -29,6 +29,8 @@
 # 源码构建: 由 src/*.sh 经 build.sh (及 GitHub Actions) 合并生成，请勿直接手改 sbox.sh
 # ==============================================================================
 
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+
 CORE_BIN="/usr/local/bin/sing-box"
 CORE_PROC_NAME="sing-box"
 MENU_BIN="/usr/local/bin/sbox"
@@ -39,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.9"
+SCRIPT_VERSION="1.2.10"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心

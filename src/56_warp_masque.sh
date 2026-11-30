@@ -1203,6 +1203,7 @@ masque_install_body() {
     fi
 
     rm -f "$WARP_PAUSE_FLAG"
+    command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "masque"
     info "✅ WARP MASQUE (${MASQUE_ARCH}) 已接入 sing-box (tag: sbox-warp-auto)"
 }
 

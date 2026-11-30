@@ -122,6 +122,16 @@ yt_guard_reset_channels() {
     fi
 }
 
+yt_guard_on_mode_switch() {
+    _yt_new_mode="${1:-$WARP_MODE}"
+    yt_guard_reset_channels
+    yt_guard_invalidate_aaaa_cache
+    if [ -f "$YT_GUARD_STATE" ]; then
+        yt_guard_state_set "YT_GUARD_MODE" "$_yt_new_mode"
+        yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "模式已切换至 ${_yt_new_mode}，等待巡检"
+    fi
+}
+
 yt_guard_cooldown_step() {
     _yt_streak="$1"
     _yt_threshold="$YT_CIRCUIT_THRESHOLD"
@@ -270,6 +280,29 @@ yt_guard_run() {
     [ "${1:-}" = "--manual" ] && _yt_manual=1
 
     command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+    if ! command -v curl >/dev/null 2>&1; then
+        warp_log "YouTube 403 巡检失败: 缺少 curl 命令 (PATH=${PATH})"
+        [ "$_yt_manual" = "1" ] && err "❌ 缺少 curl 命令，无法执行检测"
+        return 1
+    fi
+    if [ "$WARP_MODE" = "masque" ]; then
+        if [ "$INIT" = "openrc" ] && ! command -v rc-service >/dev/null 2>&1; then
+            warp_log "YouTube 403 巡检失败: 缺少 rc-service 命令 (PATH=${PATH})"
+            [ "$_yt_manual" = "1" ] && err "❌ 缺少 rc-service 命令"
+            return 1
+        elif [ "$INIT" = "systemd" ] && ! command -v systemctl >/dev/null 2>&1; then
+            warp_log "YouTube 403 巡检失败: 缺少 systemctl 命令 (PATH=${PATH})"
+            [ "$_yt_manual" = "1" ] && err "❌ 缺少 systemctl 命令"
+            return 1
+        fi
+    else
+        if ! command -v ip >/dev/null 2>&1 || ! command -v wg >/dev/null 2>&1; then
+            warp_log "YouTube 403 巡检失败: 缺少 ip 或 wg 命令 (PATH=${PATH})"
+            [ "$_yt_manual" = "1" ] && err "❌ 缺少 ip 或 wg 命令"
+            return 1
+        fi
+    fi
+
     if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 尚未配置 WARP，跳过 YouTube 403 检测"
         return 0
@@ -281,11 +314,11 @@ yt_guard_run() {
 
     _yt_prev_mode=$(yt_guard_state_get "YT_GUARD_MODE" "")
     if [ -n "$_yt_prev_mode" ] && [ "$_yt_prev_mode" != "$WARP_MODE" ]; then
-        yt_guard_reset_channels
-        yt_guard_invalidate_aaaa_cache
+        yt_guard_on_mode_switch "$WARP_MODE"
         warp_log "YouTube 403 守护检测到 WARP 模式切换 (${_yt_prev_mode} -> ${WARP_MODE})，已自动重置熔断状态"
+    elif [ -z "$_yt_prev_mode" ]; then
+        yt_guard_state_set "YT_GUARD_MODE" "$WARP_MODE"
     fi
-    yt_guard_state_set "YT_GUARD_MODE" "$WARP_MODE"
 
     if ! warp_lock; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 已有 WARP 管理或巡检任务正在执行，本次跳过"
@@ -301,14 +334,16 @@ yt_guard_run() {
         return 1
     fi
 
+    _yt_now=$(date +%s)
+    yt_guard_state_set "YT_GUARD_LAST_CHECK" "$_yt_now"
+
     _yt_chs=$(yt_guard_active_channels)
     if [ -z "$_yt_chs" ]; then
+        warp_log "YouTube 403 巡检跳过: 未检测到运行中的 WARP 通道 (mode=${WARP_MODE}, init=${INIT})"
+        yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "未检测到运行中的 WARP 通道"
         [ "$_yt_manual" = "1" ] && warn "⚠️ 当前没有运行中的 WARP 通道"
         return 0
     fi
-
-    _yt_now=$(date +%s)
-    yt_guard_state_set "YT_GUARD_LAST_CHECK" "$_yt_now"
     if [ "$WARP_MODE" = "masque" ]; then
         _yt_max_retries="${YT_MAX_RETRIES:-2}"
     else
@@ -440,18 +475,43 @@ yt_guard_is_enabled() {
     esac
 }
 
+yt_guard_normalize_interval() {
+    _yt_raw="$1"
+    for _yt_cand in 5 6 10 12 15 20 30 60 120 180 240 360 480 720 1440; do
+        if [ "$_yt_raw" -le "$_yt_cand" ]; then
+            printf '%s\n' "$_yt_cand"
+            return 0
+        fi
+    done
+    printf '1440\n'
+}
+
+yt_guard_format_cron_expr() {
+    _yt_m="$1"
+    if [ "$_yt_m" -lt 60 ]; then
+        printf '*/%s * * * *\n' "$_yt_m"
+    elif [ "$_yt_m" -eq 60 ]; then
+        printf '0 * * * *\n'
+    elif [ "$_yt_m" -eq 1440 ]; then
+        printf '0 0 * * *\n'
+    else
+        printf '0 */%s * * *\n' "$((_yt_m / 60))"
+    fi
+}
+
 yt_guard_enable() {
-    _yt_min="${1:-$YT_GUARD_DEFAULT_INTERVAL}"
-    case "$_yt_min" in
+    _yt_raw_min="${1:-$YT_GUARD_DEFAULT_INTERVAL}"
+    case "$_yt_raw_min" in
         ''|*[!0-9]*|0)
             err "❌ 巡检间隔必须为正整数（分钟）"
             return 1
             ;;
     esac
-    if [ "$_yt_min" -gt 59 ]; then
-        warn "⚠️ 巡检间隔最大支持 59 分钟，已自动调整为 59"
-        _yt_min=59
+    _yt_min=$(yt_guard_normalize_interval "$_yt_raw_min")
+    if [ "$_yt_min" != "$_yt_raw_min" ]; then
+        warn "⚠️ 为保证整点周期均匀（5-59m 须整除 60；小时须整除 24），巡检间隔已由 ${_yt_raw_min} 分钟规范化为 ${_yt_min} 分钟"
     fi
+    _yt_cron_expr=$(yt_guard_format_cron_expr "$_yt_min")
 
     _yt_cmd="/usr/local/bin/sbox warp yt-guard run"
     case "$(yt_guard_schedule_type)" in
@@ -463,7 +523,7 @@ yt_guard_enable() {
             else
                 : > "$_yt_ctmp"
             fi
-            printf '*/%s * * * * %s >/dev/null 2>&1 %s\n' "$_yt_min" "$_yt_cmd" "$YT_GUARD_CRON_TAG" >> "$_yt_ctmp"
+            printf '%s %s >/dev/null 2>&1 %s\n' "$_yt_cron_expr" "$_yt_cmd" "$YT_GUARD_CRON_TAG" >> "$_yt_ctmp"
             chmod 600 "$_yt_ctmp" 2>/dev/null || true
             mv -f "$_yt_ctmp" /etc/crontabs/root
             if command -v rc-update >/dev/null 2>&1; then
@@ -473,7 +533,10 @@ yt_guard_enable() {
                 if rc-service crond status >/dev/null 2>&1; then
                     rc-service crond restart >/dev/null 2>&1 || true
                 else
-                    rc-service crond start >/dev/null 2>&1 || warn "⚠️ OpenRC crond 启动失败，请手动执行 rc-service crond start"
+                    rc-service crond start >/dev/null 2>&1 || true
+                fi
+                if ! rc-service crond status >/dev/null 2>&1; then
+                    warn "⚠️ OpenRC crond 未处于运行状态，请手动执行 rc-service crond start"
                 fi
             fi
             ;;
@@ -510,7 +573,7 @@ EOF
             cat > "$YT_GUARD_CRON_FILE" <<EOF
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-*/${_yt_min} * * * * root ${_yt_cmd} >/dev/null 2>&1
+${_yt_cron_expr} root ${_yt_cmd} >/dev/null 2>&1
 EOF
             chmod 644 "$YT_GUARD_CRON_FILE"
             ;;
@@ -565,7 +628,12 @@ yt_guard_badge() {
     fi
     _yt_now=$(date +%s)
     _yt_in_cool=0
-    for _yt_ch in wg1 wg2 wg3 mq_main mq_backup; do
+    if [ "$WARP_MODE" = "masque" ]; then
+        _yt_badge_chs="mq_main mq_backup"
+    else
+        _yt_badge_chs="wg1 wg2 wg3"
+    fi
+    for _yt_ch in $_yt_badge_chs; do
         _yt_cu=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
         case "$_yt_cu" in ''|*[!0-9]*) _yt_cu=0 ;; esac
         if [ "$_yt_cu" -gt "$_yt_now" ]; then
@@ -641,7 +709,7 @@ yt_guard_menu() {
         _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_yt_sel" in
             1)
-                ask "请输入巡检周期（分钟）[默认 10]: "
+                ask "请输入巡检周期（分钟，支持 5/6/10/12/15/20/30/60/120..1440）[默认 10]: "
                 _yt_m=$(printf '%s' "${REPLY:-10}" | tr -d ' \t\r')
                 yt_guard_enable "$_yt_m"
                 pause

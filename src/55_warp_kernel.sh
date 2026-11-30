@@ -1196,6 +1196,7 @@ warp_install_body() {
     fi
     rm -f "$WARP_PAUSE_FLAG"
     warp_write_fallback_state "warp" 0 0 0 || true
+    command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "wg"
     info "✅ 三路内核态 WARP 已接入 sing-box，节点流量现由 URLTest 自动择优"
     warn "旧 warp 接口及其系统策略路由保持原样，可在验证新出口后再单独退役。"
 }
