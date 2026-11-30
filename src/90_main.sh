@@ -69,6 +69,7 @@ uninstall_all() {
     confirm "确认卸载？" || return 1
     cp -f "$CONF_FILE" /root/singbox-config-backup.json 2>/dev/null || true
     svc stop >/dev/null 2>&1 || true
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     warp_remove_managed_resources
     case "$INIT" in
         systemd)

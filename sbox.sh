@@ -4519,6 +4519,7 @@ warp_disable_body() {
     fi
     warp_cleanup_interfaces
     rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE" "$WARP_PAUSE_FLAG"
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已将 sing-box 路由恢复到启用 WARP 前的出站，并移除 sboxwg1/2/3"
     warn "旧 warp 接口和系统策略路由未更改。"
 }
@@ -4630,6 +4631,8 @@ warp_toggle_pause() {
 warp_refresh_slot_ip() {
     _warp_slot="$1"
     _warp_max_tries="$2"
+    _warp_check_mode="${3:-v4}"
+    _warp_yt_aaaa="${4:-}"
     _warp_iface=$(warp_interface_name "$_warp_slot")
     _warp_old_account=$(warp_account_json "$_warp_slot" 2>/dev/null || true)
     if [ -z "$_warp_old_account" ]; then
@@ -4638,8 +4641,13 @@ warp_refresh_slot_ip() {
     fi
     _warp_old_endpoint=$(printf '%s\n' "$_warp_old_account" | jq -r '.endpoint // empty')
     [ -n "$_warp_old_endpoint" ] || _warp_old_endpoint=$(warp_initial_endpoint "$_warp_slot")
-    _warp_init_v4=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
-    info "通道 $_warp_slot 当前 IPv4: ${_warp_init_v4:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    if [ "$_warp_check_mode" = "yt" ]; then
+        _warp_init_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+        info "通道 $_warp_slot 当前 IPv6: ${_warp_init_ip:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    else
+        _warp_init_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
+        info "通道 $_warp_slot 当前 IPv4: ${_warp_init_ip:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    fi
 
     _warp_try=1
     while [ "$_warp_try" -le "$_warp_max_tries" ]; do
@@ -4661,8 +4669,12 @@ warp_refresh_slot_ip() {
             continue
         fi
         sleep 1
-        _warp_new_v4=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
-        if [ -z "$_warp_new_v4" ]; then
+        if [ "$_warp_check_mode" = "yt" ]; then
+            _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+        else
+            _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
+        fi
+        if [ -z "$_warp_new_ip" ]; then
             warp_save_account "$_warp_slot" "$_warp_old_account" >/dev/null 2>&1 || true
             warp_apply_interface "$_warp_slot" "$_warp_old_endpoint" >/dev/null 2>&1 || true
             warn "⚠️ 通道 $_warp_slot 第 ${_warp_try} 次新账号出口探测失败，已回退原账号"
@@ -4671,16 +4683,27 @@ warp_refresh_slot_ip() {
         fi
         _warp_old_account="$_warp_new_account"
         _warp_old_endpoint="$_warp_new_endpoint"
-        if [ -z "$_warp_init_v4" ] || [ "$_warp_new_v4" != "$_warp_init_v4" ]; then
-            warp_log "通道 $_warp_slot 刷新 IP 成功 (${_warp_init_v4:-未知} -> $_warp_new_v4，第 ${_warp_try}/${_warp_max_tries} 次)"
-            info "✅ 通道 $_warp_slot 刷新 IP 成功: ${_warp_init_v4:-未知} -> $_warp_new_v4（第 ${_warp_try} 次）"
-            return 0
+
+        if [ "$_warp_check_mode" = "yt" ]; then
+            _warp_yt_code=$(yt_guard_probe_wg_slot "$_warp_slot" "$_warp_yt_aaaa")
+            if [ "$_warp_yt_code" != "403" ] && ! yt_guard_is_transient_code "$_warp_yt_code"; then
+                warp_log "YouTube 403 自愈成功: Kernel-通道${_warp_slot} (${_warp_init_ip:-未知} -> $_warp_new_ip, 状态=${_warp_yt_code})"
+                info "✅ 通道 $_warp_slot 刷新成功: ${_warp_init_ip:-未知} -> $_warp_new_ip (YouTube=${_warp_yt_code})"
+                return 0
+            fi
+            warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次换号后 YouTube 仍返回 ${_warp_yt_code} (IPv6: $_warp_new_ip)"
+        else
+            if [ -z "$_warp_init_ip" ] || [ "$_warp_new_ip" != "$_warp_init_ip" ]; then
+                warp_log "通道 $_warp_slot 刷新 IP 成功 (${_warp_init_ip:-未知} -> $_warp_new_ip，第 ${_warp_try}/${_warp_max_tries} 次)"
+                info "✅ 通道 $_warp_slot 刷新 IP 成功: ${_warp_init_ip:-未知} -> $_warp_new_ip（第 ${_warp_try} 次）"
+                return 0
+            fi
+            warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次分配到相同 IPv4: $_warp_new_ip"
         fi
-        warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次分配到相同 IPv4: $_warp_new_v4"
         _warp_try=$((_warp_try + 1))
     done
 
-    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，IPv4 仍为 ${_warp_init_v4:-未知}"
+    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新"
     return 1
 }
 
@@ -4759,21 +4782,25 @@ run_warp_setup() {
     command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
 
     if [ "$WARP_MODE" = "masque" ]; then
+        _yt_badge=""
+        command -v yt_guard_badge >/dev/null 2>&1 && _yt_badge=" [$(yt_guard_badge)]"
         menu_title "WARP 管理中心 · 当前模式：MASQUE (usque)"
         warp_show_channel_summary
         echo "  注：dual 主路与 l4-socks 仅转发 TCP；需转发 UDP 时请选单路 socks。"
         menu_option 1 "安装 / 切换 MASQUE 子模式（双路热备默认 / 单路可选）"
         menu_option 2 "查看 MASQUE 状态与双栈出口 IP"
-        menu_option 3 "重新注册 MASQUE 账号（带失败回滚保护）"
+        menu_option 3 "刷新 WARP 出口 IP（重启 usque 服务，不重注册账号）"
+        menu_option 4 "YouTube IPv6 403 自动守护${_yt_badge}"
+        menu_option 5 "重新注册 MASQUE 账号（带失败回滚保护）"
         if warp_is_paused; then
-            menu_option 4 "恢复 MASQUE（启动 usque 并切回自动优选）"
+            menu_option 6 "恢复 MASQUE（启动 usque 并切回自动优选）"
         else
-            menu_option 4 "暂停 MASQUE（停用 usque 切回直连，保留账号）"
+            menu_option 6 "暂停 MASQUE（停用 usque 切回直连，保留账号）"
         fi
-        menu_option 5 "彻底卸载 MASQUE（先安全切回直连再清理）"
-        menu_option 6 "切换回「三路内核态 WireGuard UDP（默认模式）」"
+        menu_option 7 "彻底卸载 MASQUE（先安全切回直连再清理）"
+        menu_option 8 "切换回「三路内核态 WireGuard UDP（默认模式）」"
         menu_option 0 "返回"
-        ask "请选择 [0-6]: "
+        ask "请选择 [0-8]: "
         _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_warp_choice" in
             1)
@@ -4786,12 +4813,22 @@ run_warp_setup() {
                 pause
                 ;;
             2) masque_status; pause ;;
-            3) masque_reregister; pause ;;
-            4)
+            3)
+                if [ "$MASQUE_ARCH" = "dual" ]; then
+                    ask "刷新目标 [all=滚动全刷(默认) / 1=仅主路 / 2=仅备路]: "
+                    masque_refresh_ips "$(printf '%s' "${REPLY:-all}" | tr -d ' \t\r')"
+                else
+                    masque_refresh_ips "main"
+                fi
+                pause
+                ;;
+            4) yt_guard_menu ;;
+            5) masque_reregister; pause ;;
+            6)
                 if warp_is_paused; then masque_resume; else masque_pause; fi
                 pause
                 ;;
-            5)
+            7)
                 if confirm "将先安全切回直连并彻底清理 usque 服务、配置与二进制。继续？"; then
                     masque_uninstall
                 else
@@ -4799,7 +4836,7 @@ run_warp_setup() {
                 fi
                 pause
                 ;;
-            6)
+            8)
                 run_warp_install_flow
                 pause
                 ;;
@@ -4809,29 +4846,33 @@ run_warp_setup() {
         return 0
     fi
 
+    _yt_badge=""
+    command -v yt_guard_badge >/dev/null 2>&1 && _yt_badge=" [$(yt_guard_badge)]"
     menu_title "WARP 管理中心 · 当前模式：WireGuard UDP（默认）"
     warp_show_channel_summary
     menu_option 1 "安装 / 启用三路内核态 WARP"
     menu_option 2 "查看通道状态与出口 IP"
     menu_option 3 "立即执行一次保活修复"
     menu_option 4 "刷新指定通道出口 IP"
+    menu_option 5 "YouTube IPv6 403 自动守护${_yt_badge}"
     if warp_is_paused; then
-        menu_option 5 "恢复 WARP（切回自动优选）"
+        menu_option 6 "恢复 WARP（切回自动优选）"
     else
-        menu_option 5 "暂停 WARP（临时切回直连，保留接口）"
+        menu_option 6 "暂停 WARP（临时切回直连，保留接口）"
     fi
-    menu_option 6 "停用自动出站并移除管理接口"
-    menu_option 7 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
+    menu_option 7 "停用自动出站并移除管理接口"
+    menu_option 8 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
     menu_option 0 "返回"
-    ask "请选择 [0-7]: "
+    ask "请选择 [0-8]: "
     _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
     case "$_warp_choice" in
         1) run_warp_install_flow; pause ;;
         2) warp_status; pause ;;
         3) warp_repair_once; pause ;;
         4) warp_refresh_ips; pause ;;
-        5) warp_toggle_pause; pause ;;
-        6)
+        5) yt_guard_menu ;;
+        6) warp_toggle_pause; pause ;;
+        7)
             if confirm "将恢复 sing-box 原有出站并删除 sboxwg1/2/3。继续？"; then
                 warp_disable
             else
@@ -4839,7 +4880,7 @@ run_warp_setup() {
             fi
             pause
             ;;
-        7)
+        8)
             if ! masque_choose_arch_menu; then
                 info "已取消"
                 pause
@@ -4867,7 +4908,18 @@ warp_command() {
             fi
             ;;
         repair) warp_repair_once ;;
-        refresh) shift; warp_refresh_ips "$@" ;;
+        refresh)
+            shift
+            if [ "$WARP_MODE" = "masque" ] && command -v masque_refresh_ips >/dev/null 2>&1; then
+                masque_refresh_ips "$@"
+            else
+                warp_refresh_ips "$@"
+            fi
+            ;;
+        yt-guard)
+            shift
+            yt_guard_command "$@"
+            ;;
         pause)
             if [ "$WARP_MODE" = "masque" ] && command -v masque_pause >/dev/null 2>&1; then
                 masque_pause
@@ -4905,7 +4957,7 @@ warp_command() {
         daemon) warp_daemon ;;
         log) tail -n 100 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 保活日志" ;;
         *)
-            err "用法: sbox warp [menu|install|status|repair|refresh|pause|resume|api|disable|masque|daemon|log]"
+            err "用法: sbox warp [menu|install|status|repair|refresh|yt-guard|pause|resume|api|disable|masque|daemon|log]"
             return 2
             ;;
     esac
@@ -6006,6 +6058,23 @@ masque_show_channel_summary() {
     fi
 }
 
+masque_wait_tunnel_ready() {
+    _mq_p="$1"
+    _mq_try=0
+    while [ "$_mq_try" -lt 5 ]; do
+        _mq_res=$(masque_probe_port "$_mq_p")
+        _mq_wok="${_mq_res##*|}"
+        _mq_rest="${_mq_res%|*}"
+        _mq_v6="${_mq_rest#*|}"
+        if [ "$_mq_wok" = "on" ] && [ -n "$_mq_v6" ] && [ "$_mq_v6" != "未获取" ]; then
+            return 0
+        fi
+        sleep 2
+        _mq_try=$((_mq_try + 1))
+    done
+    return 1
+}
+
 masque_verify_port_ready() {
     _mq_p="$1"
     _mq_try=0
@@ -6168,6 +6237,81 @@ masque_status() {
     fi
 }
 
+masque_restart_one_svc() {
+    _mq_svc="$1"
+    case "$INIT" in
+        systemd) systemctl restart "${_mq_svc}.service" ;;
+        openrc)  rc-service "$_mq_svc" restart ;;
+        *) return 1 ;;
+    esac
+}
+
+masque_refresh_one_nolock() {
+    _mq_role="$1"
+    warp_load_mode_env
+    if [ "$_mq_role" = "backup" ]; then
+        _mq_svc="sbox-usque-backup"
+        _mq_port="$MASQUE_PORT_BACKUP"
+        _mq_lbl="备路(:${MASQUE_PORT_BACKUP})"
+    else
+        _mq_svc="sbox-usque"
+        _mq_port="$MASQUE_PORT_MAIN"
+        _mq_lbl="主路(:${MASQUE_PORT_MAIN})"
+    fi
+
+    _mq_old_res=$(masque_probe_port "$_mq_port")
+    _mq_old_rest=${_mq_old_res%|*}
+    _mq_old_v6=${_mq_old_rest#*|}
+    info "🔄 正在重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（保留原账号）..."
+    if ! masque_restart_one_svc "$_mq_svc"; then
+        err "❌ 重启 ${_mq_svc} 失败"
+        return 1
+    fi
+    if ! masque_wait_tunnel_ready "$_mq_port"; then
+        warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
+        return 1
+    fi
+    rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
+    _mq_new_res=$(masque_probe_port "$_mq_port")
+    _mq_new_rest=${_mq_new_res%|*}
+    _mq_new_v6=${_mq_new_rest#*|}
+    warp_log "MASQUE ${_mq_lbl} 重启换 IP 完成 (${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知})"
+    info "✅ MASQUE ${_mq_lbl} 已就绪: IPv6 ${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知}"
+    return 0
+}
+
+masque_refresh_ips() (
+    warp_lock || exit 1
+    trap 'warp_unlock' EXIT
+    trap 'warp_unlock; exit 1' HUP INT TERM
+    warp_load_mode_env
+    if warp_is_paused; then
+        warn "⚠️ MASQUE 当前处于暂停状态，请先恢复后再刷新 IP"
+        exit 1
+    fi
+    _mq_target="${1:-all}"
+    case "$_mq_target" in
+        1|main)
+            masque_refresh_one_nolock "main" || exit 1
+            ;;
+        2|backup)
+            [ "$MASQUE_ARCH" = "dual" ] || { err "❌ 当前非双路模式，无备路可刷新"; exit 1; }
+            masque_refresh_one_nolock "backup" || exit 1
+            ;;
+        ""|all)
+            # 先备后主无感滚动重启，确保切换期间至少一路在线
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                masque_refresh_one_nolock "backup" || true
+            fi
+            masque_refresh_one_nolock "main" || exit 1
+            ;;
+        *)
+            err "用法: sbox warp refresh [all|1|2]"
+            exit 2
+            ;;
+    esac
+)
+
 masque_reregister() (
     warp_lock || exit 1
     trap 'warp_unlock' EXIT
@@ -6237,6 +6381,7 @@ masque_uninstall() (
     fi
     masque_remove_services
     rm -f "$MASQUE_CONF_MAIN" "$MASQUE_CONF_BACKUP" "$WARP_MODE_ENV" "$WARP_PAUSE_FLAG" "$WARP_ROUTE_BACKUP" "$MASQUE_BIN"
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已彻底卸载 WARP MASQUE（sing-box 本体与入站节点不受影响）"
 )
 
@@ -6259,46 +6404,690 @@ masque_choose_arch_menu() {
     esac
 }
 
-# === [embedded: origin.age] ===
-write_embedded_origin_age() {
-    cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
------BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA2YWpxaEp4UEtJSzRveVR2
-MEgvOUl3IDE0CmJaWkFPT0FuMW1QTmlDalFPdkJ3MGpqWTUwQWZkMkFHa2tTd2Nz
-ZE0wcTQKLS0tIFpkVkwydXFueG1PUlZ1OEVYL2VJQzFqdDgyT0hSdHpjZ0QwSTE1
-eSt5LzAK7ds5fAnQNkZ5AVaR/9zDz10fpKRk2rtSpOWPx4071j5I7VBkRkj4tt6S
-KYPS2qWEGolqmm/2Ks27/9IVRk+Hd5qFq51B10sBs03lf3MGihXLd8g95riLjkJl
-/vYGxLHvoSTehxDAyzG61KQFoYUf9mTJ61xeoSyrWstfPIaHxtTrNxOIP+FUG91p
-1yi1x+g4/U3WjfV4YJKDAPgSgL0H59uZFzcHz4fgXyW8MfHXe3Bb/XXdpKRuFl5V
-mI0gUID7ecMIo124abQwUOuXUlxMG7zk8w76dkM/5EknQu27gboe49WnlCmnl3TP
-bng6xtFo3AeY9EpxCxUY5xZ9tbkxg/OQN5aZB8IeTIgGdpb5fBxqC5g8eLVOK5tW
-mTWO4oY2XtBymXFDKSp6PtL7PYv7hDzu7s1NaDEQopobzLJPwShg6eSEX/66r0Fo
-3U9na2VdFMk1DlwWRB/mLRCPZF9e+1UhzSystUUb7nfHVSDoP5obKxtXcfs8LaFp
-qjczPRTL2bAz6i2a9XZBSfj70dk8rdaPne33M1zTjqXbngUWOGWqv4RweTjS5Mu3
-+6BtAjePyoizBacDusVn5+Xwv3G1ufEvdTuMojpWfI6hwPp17SJJYC0nlhuMpu8W
-ErkqVuZMAQUDvpDUNni0eg+CYGet2D4+Tf8xzzYAD73pbWIoJrZaki89YmbRqsh1
-/z8rKwJ+TZvk1g8YaS4k9J9gYWCVQYy1YZR+HbSQ1OcMD7wfT5DUGfWBCi+sgR5L
-ghGBdR3D5FbIZEeOLolrqFF6tH+8lHQQb0+M/xxhIeUhHTheLjfTQ9uTgmhasBIi
-T9Exvcjn9iQRmjM15VteIi8xsFx54WJgbogsfmVxO1g82FFMAGzdTKOt7Frg809Z
-sOKgslc3g8cN2TbL3KWsbx2/E6Md9/dehJ3P+dguP1z8Mx5K6wQ1jAOnJIDIQQMr
-rF21H7ftjE4ehazrvfwSCMHNmSZspv7MTXMrnfu3wRqAb+xlcyzyx3wHCeWcj5iD
-0PbUkeIXSlo7amPKbxoGeYu2xBIpv3lLyhE08vrZPP/y3sg1xxEpvxyxvs+tL38+
-H9A+b2n5vWDqGV2XUsNAd/gmoyqPnzXoqNpVylUZ+zmjDYhPf6nmQVHPKsYe8xh3
-Q4NuFXZsc2kR+svpC4t37iRLZIc3y4KFGwVf1fw0IHAJgGjbqNjW0xBOJz35jJ/l
-gdBp6McHb7qlSD/NQzMaFtZ62zMroEgoMW8GsIRZ9+6FllhvrHp+zh2fQtdpnQ5M
-qpuSlb/FAScfFJIBtMDIcXvL64rVdzCJ9uaugRzq8UllOB5JG2jh/tRYm47Jg1XS
-CKMIcZMBUkHhbh3U6I4dI8JO9NSekLeCpLnPPlVqfLCpwLEiHKSh01HZLtNS2eZF
-MHS5nyNJ0DfWU0j8uxgB1e6b8WK188ShhNcbd62/mv7NbEZMjryRngzF6ItvPyyj
-FAcjECOBi837Cy20pYJgY2r2LJ8yaxshUVwY5Kr6t67UvnMWF8qxrlEDN8WvHnn1
-aIZlx4rrYHNbcZuIZLlg0KLg3KiqXCcm8KE0gm7QohVicclgP9j1i2BIElEAlShZ
-OvsPrH/YdHt2Kw9cZtDxXhiIwyoYbT2+3YSVp1CrvYGagh4g+OwvErmUOGftfvX/
-RqJzf3k4PJ2/7Ika21q3RAlfq1k1iC0Z5FFp0Yxe4s1ANdPkJZ43oRLjOCWls6vS
-jaFWdR8xJ+mHu3McAL1p6739p4FQbF0WZbBGUIsM4+i9eB6+gWVOX/vrEwU5+n8R
-2EJd5wdGZ75YyE3ibn8VBsuaET47t7BsJs4mKk9ONbXZsJEK8io5y1gA6vr5v3KY
-Whsvm4UE5LnX0qTivdP9wxtqHUwsJaD9W2B3YGb5Zk64D4THO4WkgbaQZBtcM036
-adU8PR2Kag1SfSKzDzKSpSKFHRyu
------END AGE ENCRYPTED FILE-----
-__EMBEDDED_ORIGIN_AGE_EOF__
+# === [module: 57_warp_yt_guard.sh] ===
+# ------------------------------------------------------------------------------
+# WARP 出口 YouTube IPv6 403 自动检测与自愈换 IP（双模统一零常驻守护）
+# ------------------------------------------------------------------------------
+
+YT_GUARD_STATE="${WARP_DIR}/yt-guard.state"
+YT_GUARD_CRON_TAG="# SBOX_YT_GUARD"
+YT_GUARD_CRON_FILE="/etc/cron.d/sbox-yt-guard"
+YT_GUARD_TIMER_NAME="sbox-yt-guard"
+YT_AAAA_CACHE="/tmp/.sbox_yt_aaaa.cache"
+YT_AAAA_TTL="${YT_AAAA_TTL:-3600}"
+YT_GUARD_DEFAULT_INTERVAL="${YT_GUARD_DEFAULT_INTERVAL:-10}"
+YT_DEBOUNCE_DELAY="${YT_DEBOUNCE_DELAY:-3}"
+YT_CIRCUIT_THRESHOLD="${YT_CIRCUIT_THRESHOLD:-2}"
+YT_PROBE_URL="https://www.youtube.com/youtubei/v1/next?prettyPrint=false"
+YT_PROBE_BODY='{"context":{"client":{"clientName":"WEB","clientVersion":"2.20260101.00.00"}},"videoId":"9IkxOK92Xvs"}'
+
+yt_guard_is_valid_v6() {
+    case "${1:-}" in
+        *:*)
+            printf '%s' "$1" | grep -Eq '^[0-9a-fA-F:]+$'
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+yt_guard_extract_aaaa_from_json() {
+    printf '%s' "$1" | tr '{}' '\n\n' | awk '
+        /"type"[[:space:]]*:[[:space:]]*28([^0-9]|$)/ {
+            if (match($0, /"data"[[:space:]]*:[[:space:]]*"[0-9a-fA-F:]+"/)) {
+                s = substr($0, RSTART, RLENGTH)
+                sub(/^"data"[[:space:]]*:[[:space:]]*"/, "", s)
+                sub(/"$/, "", s)
+                if (index(s, ":") > 0) { print s; exit }
+            }
+        }
+    '
+}
+
+yt_guard_get_aaaa() {
+    _yt_force="${1:-0}"
+    _yt_now=$(date +%s)
+    _yt_cached_ts=0
+    _yt_cached_ip=""
+
+    if [ -s "$YT_AAAA_CACHE" ]; then
+        _yt_line=$(head -n 1 "$YT_AAAA_CACHE" 2>/dev/null || true)
+        _yt_cached_ts=${_yt_line%%|*}
+        _yt_cached_ip=${_yt_line#*|}
+        case "$_yt_cached_ts" in ''|*[!0-9]*) _yt_cached_ts=0 ;; esac
+        if [ "$_yt_force" != "1" ] && [ "$_yt_cached_ts" -gt 0 ] &&
+            [ $((_yt_now - _yt_cached_ts)) -lt "$YT_AAAA_TTL" ] &&
+            yt_guard_is_valid_v6 "$_yt_cached_ip"; then
+            printf '%s\n' "$_yt_cached_ip"
+            return 0
+        fi
+    fi
+
+    _yt_json=$(curl -4 -fsS --connect-timeout 4 --max-time 6 \
+        -H "accept: application/dns-json" \
+        "https://1.1.1.1/dns-query?name=www.youtube.com&type=AAAA" 2>/dev/null || true)
+    _yt_ip=$(yt_guard_extract_aaaa_from_json "$_yt_json")
+
+    if ! yt_guard_is_valid_v6 "$_yt_ip"; then
+        _yt_json=$(curl -4 -fsS --connect-timeout 4 --max-time 6 \
+            "https://dns.google/resolve?name=www.youtube.com&type=AAAA" 2>/dev/null || true)
+        _yt_ip=$(yt_guard_extract_aaaa_from_json "$_yt_json")
+    fi
+
+    if yt_guard_is_valid_v6 "$_yt_ip"; then
+        printf '%s|%s\n' "$_yt_now" "$_yt_ip" > "${YT_AAAA_CACHE}.tmp.$$" 2>/dev/null &&
+            mv -f "${YT_AAAA_CACHE}.tmp.$$" "$YT_AAAA_CACHE" 2>/dev/null || true
+        printf '%s\n' "$_yt_ip"
+        return 0
+    fi
+
+    # DoH 短暂不可用时，降级复用旧缓存避免盲目中断检测
+    if yt_guard_is_valid_v6 "$_yt_cached_ip"; then
+        printf '%s\n' "$_yt_cached_ip"
+        return 0
+    fi
+    return 1
+}
+
+yt_guard_invalidate_aaaa_cache() {
+    rm -f "$YT_AAAA_CACHE" 2>/dev/null || true
+}
+
+yt_guard_state_get() {
+    _yt_k="$1"
+    _yt_def="${2:-}"
+    [ -f "$YT_GUARD_STATE" ] || { printf '%s\n' "$_yt_def"; return 0; }
+    _yt_v=$(awk -F= -v k="$_yt_k" '$1 == k { print substr($0, length($1) + 2); exit }' "$YT_GUARD_STATE" 2>/dev/null || true)
+    if [ -n "$_yt_v" ]; then
+        printf '%s\n' "$_yt_v"
+    else
+        printf '%s\n' "$_yt_def"
+    fi
+}
+
+yt_guard_state_set() {
+    _yt_k="$1"
+    _yt_v="$2"
+    mkdir -p "$WARP_DIR" 2>/dev/null || return 1
+    chmod 700 "$WARP_DIR" 2>/dev/null || true
+    _yt_tmp="${YT_GUARD_STATE}.tmp.$$"
+    if [ -f "$YT_GUARD_STATE" ]; then
+        awk -F= -v k="$_yt_k" '$1 != k { print $0 }' "$YT_GUARD_STATE" > "$_yt_tmp" 2>/dev/null || : > "$_yt_tmp"
+    else
+        : > "$_yt_tmp"
+    fi
+    printf '%s=%s\n' "$_yt_k" "$_yt_v" >> "$_yt_tmp"
+    chmod 600 "$_yt_tmp" 2>/dev/null || true
+    mv -f "$_yt_tmp" "$YT_GUARD_STATE"
+}
+
+yt_guard_reset_channels() {
+    if [ -f "$YT_GUARD_STATE" ]; then
+        _yt_tmp="${YT_GUARD_STATE}.tmp.$$"
+        grep -v '^CH_' "$YT_GUARD_STATE" > "$_yt_tmp" 2>/dev/null || : > "$_yt_tmp"
+        chmod 600 "$_yt_tmp" 2>/dev/null || true
+        mv -f "$_yt_tmp" "$YT_GUARD_STATE"
+    fi
+}
+
+yt_guard_cooldown_step() {
+    _yt_streak="$1"
+    _yt_threshold="$YT_CIRCUIT_THRESHOLD"
+    _yt_over=$((_yt_streak - _yt_threshold))
+    if [ "$_yt_over" -le 0 ]; then
+        printf '900\n'
+    elif [ "$_yt_over" -eq 1 ]; then
+        printf '1800\n'
+    else
+        printf '3600\n'
+    fi
+}
+
+yt_guard_probe_wg_slot() {
+    _yt_slot="$1"
+    _yt_aaaa="$2"
+    _yt_iface=$(warp_interface_name "$_yt_slot")
+    _yt_code=$(curl -6 -s -o /dev/null -w '%{http_code}' \
+        --interface "$_yt_iface" \
+        --connect-timeout 4 --max-time 8 \
+        --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
+        -X POST "$YT_PROBE_URL" \
+        -H "Content-Type: application/json" \
+        -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+    [ -n "$_yt_code" ] || _yt_code="000"
+    printf '%s\n' "$_yt_code"
+}
+
+yt_guard_probe_masque_port() {
+    _yt_port="$1"
+    _yt_aaaa="$2"
+    _yt_code=$(curl -s -o /dev/null -w '%{http_code}' \
+        -x "socks5://127.0.0.1:${_yt_port}" \
+        --connect-timeout 4 --max-time 8 \
+        --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
+        -X POST "$YT_PROBE_URL" \
+        -H "Content-Type: application/json" \
+        -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+    [ -n "$_yt_code" ] || _yt_code="000"
+    printf '%s\n' "$_yt_code"
+}
+
+yt_guard_probe_channel() {
+    _yt_ch="$1"
+    _yt_aaaa="$2"
+    case "$_yt_ch" in
+        wg1|wg2|wg3)
+            yt_guard_probe_wg_slot "${_yt_ch#wg}" "$_yt_aaaa"
+            ;;
+        mq_main)
+            yt_guard_probe_masque_port "$MASQUE_PORT_MAIN" "$_yt_aaaa"
+            ;;
+        mq_backup)
+            yt_guard_probe_masque_port "$MASQUE_PORT_BACKUP" "$_yt_aaaa"
+            ;;
+        *) printf '000\n' ;;
+    esac
+}
+
+yt_guard_channel_label() {
+    case "$1" in
+        wg1) printf 'Kernel-通道1(sboxwg1)\n' ;;
+        wg2) printf 'Kernel-通道2(sboxwg2)\n' ;;
+        wg3) printf 'Kernel-通道3(sboxwg3)\n' ;;
+        mq_main) printf 'MASQUE-主路(:%s)\n' "$MASQUE_PORT_MAIN" ;;
+        mq_backup) printf 'MASQUE-备路(:%s)\n' "$MASQUE_PORT_BACKUP" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+yt_guard_active_channels() {
+    if [ "$WARP_MODE" = "masque" ]; then
+        _yt_chs=""
+        if [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+            # 双路时将备路排在前面，确保两路均需刷新时先备后主无感滚动重启
+            _yt_chs="mq_backup"
+        fi
+        if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
+            _yt_chs="${_yt_chs:+$_yt_chs }mq_main"
+        fi
+        printf '%s\n' "$_yt_chs"
+    else
+        _yt_chs=""
+        _yt_i=1
+        while [ "$_yt_i" -le 3 ]; do
+            _yt_if=$(warp_interface_name "$_yt_i")
+            if ip link show dev "$_yt_if" 2>/dev/null | grep -q 'UP'; then
+                _yt_chs="${_yt_chs:+$_yt_chs }wg${_yt_i}"
+            fi
+            _yt_i=$((_yt_i + 1))
+        done
+        printf '%s\n' "$_yt_chs"
+    fi
+}
+
+yt_guard_is_transient_code() {
+    case "${1:-000}" in
+        000|5??) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+yt_guard_refresh_and_verify_channel() {
+    _yt_ch="$1"
+    _yt_aaaa="$2"
+    _yt_max_tries="$3"
+    _yt_label=$(yt_guard_channel_label "$_yt_ch")
+
+    case "$_yt_ch" in
+        wg1|wg2|wg3)
+            _yt_slot="${_yt_ch#wg}"
+            if warp_refresh_slot_ip "$_yt_slot" "$_yt_max_tries" "yt" "$_yt_aaaa"; then
+                return 0
+            fi
+            return 1
+            ;;
+        mq_main|mq_backup)
+            _yt_role="main"
+            _yt_port="$MASQUE_PORT_MAIN"
+            if [ "$_yt_ch" = "mq_backup" ]; then
+                _yt_role="backup"
+                _yt_port="$MASQUE_PORT_BACKUP"
+            fi
+            _yt_try=1
+            while [ "$_yt_try" -le "$_yt_max_tries" ]; do
+                warp_log "YouTube 403 自愈: ${_yt_label} 开始第 ${_yt_try}/${_yt_max_tries} 次重启换 IP"
+                if masque_refresh_one_nolock "$_yt_role"; then
+                    _yt_recheck=$(yt_guard_probe_masque_port "$_yt_port" "$_yt_aaaa")
+                    if [ "$_yt_recheck" != "403" ] && ! yt_guard_is_transient_code "$_yt_recheck"; then
+                        warp_log "YouTube 403 自愈成功: ${_yt_label} 复测状态码=${_yt_recheck}"
+                        return 0
+                    fi
+                    warp_log "YouTube 403 自愈复测: ${_yt_label} 第 ${_yt_try} 次重启后状态码=${_yt_recheck}"
+                fi
+                _yt_try=$((_yt_try + 1))
+                [ "$_yt_try" -le "$_yt_max_tries" ] && sleep 2
+            done
+            return 1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+yt_guard_run() {
+    _yt_manual=0
+    [ "${1:-}" = "--manual" ] && _yt_manual=1
+
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+    if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
+        [ "$_yt_manual" = "1" ] && warn "⚠️ 尚未配置 WARP，跳过 YouTube 403 检测"
+        return 0
+    fi
+    if warp_is_paused; then
+        [ "$_yt_manual" = "1" ] && info "ℹ️ WARP 当前处于暂停状态，跳过检测"
+        return 0
+    fi
+
+    _yt_prev_mode=$(yt_guard_state_get "YT_GUARD_MODE" "")
+    if [ -n "$_yt_prev_mode" ] && [ "$_yt_prev_mode" != "$WARP_MODE" ]; then
+        yt_guard_reset_channels
+        yt_guard_invalidate_aaaa_cache
+        warp_log "YouTube 403 守护检测到 WARP 模式切换 (${_yt_prev_mode} -> ${WARP_MODE})，已自动重置熔断状态"
+    fi
+    yt_guard_state_set "YT_GUARD_MODE" "$WARP_MODE"
+
+    if ! warp_lock; then
+        [ "$_yt_manual" = "1" ] && warn "⚠️ 已有 WARP 管理或巡检任务正在执行，本次跳过"
+        return 0
+    fi
+    trap 'warp_unlock' EXIT
+    trap 'warp_unlock; exit 1' HUP INT TERM
+
+    _yt_aaaa=$(yt_guard_get_aaaa 0 || true)
+    if ! yt_guard_is_valid_v6 "$_yt_aaaa"; then
+        warp_log "YouTube 403 巡检跳过: DoH 获取 www.youtube.com AAAA 失败"
+        [ "$_yt_manual" = "1" ] && err "❌ DoH 获取 www.youtube.com AAAA 失败，请检查网络连通性"
+        return 1
+    fi
+
+    _yt_chs=$(yt_guard_active_channels)
+    if [ -z "$_yt_chs" ]; then
+        [ "$_yt_manual" = "1" ] && warn "⚠️ 当前没有运行中的 WARP 通道"
+        return 0
+    fi
+
+    _yt_now=$(date +%s)
+    yt_guard_state_set "YT_GUARD_LAST_CHECK" "$_yt_now"
+    if [ "$WARP_MODE" = "masque" ]; then
+        _yt_max_retries="${YT_MAX_RETRIES:-2}"
+    else
+        _yt_max_retries="${YT_MAX_RETRIES:-1}"
+    fi
+
+    _yt_all_zero=1
+    _yt_summary=""
+    _yt_need_refresh=""
+
+    for _yt_ch in $_yt_chs; do
+        _yt_label=$(yt_guard_channel_label "$_yt_ch")
+        _yt_cool_until=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
+        case "$_yt_cool_until" in ''|*[!0-9]*) _yt_cool_until=0 ;; esac
+
+        if [ "$_yt_manual" != "1" ] && [ "$_yt_cool_until" -gt "$_yt_now" ]; then
+            _yt_left=$((_yt_cool_until - _yt_now))
+            _yt_summary="${_yt_summary}${_yt_label}:冷却(${_yt_left}s) "
+            _yt_all_zero=0
+            continue
+        fi
+
+        _yt_code=$(yt_guard_probe_channel "$_yt_ch" "$_yt_aaaa")
+        [ "$_yt_code" != "000" ] && _yt_all_zero=0
+
+        if yt_guard_is_transient_code "$_yt_code"; then
+            warp_log "YouTube 403 巡检: ${_yt_label} 返回瞬态状态 ${_yt_code}，跳过不刷新"
+            _yt_summary="${_yt_summary}${_yt_label}:跳过(${_yt_code}) "
+            continue
+        fi
+
+        if [ "$_yt_code" != "403" ]; then
+            yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
+            yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
+            yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code})"
+            _yt_summary="${_yt_summary}${_yt_label}:正常(${_yt_code}) "
+            continue
+        fi
+
+        # 二次确认防抖：仅首次 403 不立即换 IP，等待 3s 后原地补探
+        sleep "$YT_DEBOUNCE_DELAY"
+        _yt_code2=$(yt_guard_probe_channel "$_yt_ch" "$_yt_aaaa")
+        [ "$_yt_code2" != "000" ] && _yt_all_zero=0
+        if [ "$_yt_code2" != "403" ]; then
+            if ! yt_guard_is_transient_code "$_yt_code2"; then
+                yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
+                yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
+                yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code2})"
+            fi
+            warp_log "YouTube 403 防抖: ${_yt_label} 二次确认恢复为 ${_yt_code2}，跳过刷新"
+            _yt_summary="${_yt_summary}${_yt_label}:防抖恢复(${_yt_code2}) "
+            continue
+        fi
+
+        _yt_need_refresh="${_yt_need_refresh:+$_yt_need_refresh }$_yt_ch"
+    done
+
+    # 若全部通道均返回 000（如 Google CDN 节点变动），失效 AAAA 缓存以便下轮刷新
+    if [ "$_yt_all_zero" = "1" ]; then
+        yt_guard_invalidate_aaaa_cache
+    fi
+
+    # 执行刷新（MASQUE 双路同时 403 时已按 先备后主 排好序）
+    for _yt_ch in $_yt_need_refresh; do
+        _yt_label=$(yt_guard_channel_label "$_yt_ch")
+        if yt_guard_refresh_and_verify_channel "$_yt_ch" "$_yt_aaaa" "$_yt_max_retries"; then
+            yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
+            yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
+            yt_guard_state_set "CH_${_yt_ch}_STATUS" "HEALED"
+            _yt_total=$(yt_guard_state_get "YT_GUARD_TOTAL_HEALED" "0")
+            case "$_yt_total" in ''|*[!0-9]*) _yt_total=0 ;; esac
+            yt_guard_state_set "YT_GUARD_TOTAL_HEALED" "$((_yt_total + 1))"
+            yt_guard_state_set "YT_GUARD_LAST_HEAL" "$(date '+%Y-%m-%d %H:%M:%S')"
+            _yt_summary="${_yt_summary}${_yt_label}:已自愈 "
+        else
+            _yt_streak=$(yt_guard_state_get "CH_${_yt_ch}_STREAK" "0")
+            case "$_yt_streak" in ''|*[!0-9]*) _yt_streak=0 ;; esac
+            _yt_streak=$((_yt_streak + 1))
+            yt_guard_state_set "CH_${_yt_ch}_STREAK" "$_yt_streak"
+            if [ "$_yt_streak" -ge "$YT_CIRCUIT_THRESHOLD" ]; then
+                _yt_cool_sec=$(yt_guard_cooldown_step "$_yt_streak")
+                _yt_until=$(( $(date +%s) + _yt_cool_sec ))
+                yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "$_yt_until"
+                yt_guard_state_set "CH_${_yt_ch}_STATUS" "COOLDOWN(${_yt_cool_sec}s)"
+                warp_log "YouTube 403 熔断: ${_yt_label} 连续 ${_yt_streak} 轮刷新失败，进入冷却 ${_yt_cool_sec}s"
+                _yt_summary="${_yt_summary}${_yt_label}:熔断(${_yt_cool_sec}s) "
+            else
+                yt_guard_state_set "CH_${_yt_ch}_STATUS" "FAIL(${_yt_streak})"
+                warp_log "YouTube 403 自愈未脱离: ${_yt_label} 本轮刷新后仍为 403 (连败=${_yt_streak}/${YT_CIRCUIT_THRESHOLD})"
+                _yt_summary="${_yt_summary}${_yt_label}:仍403(${_yt_streak}) "
+            fi
+        fi
+    done
+
+    [ -n "$_yt_summary" ] && yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "$_yt_summary"
+    if [ "$WARP_MODE" = "masque" ]; then
+        rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
+    else
+        warp_invalidate_exit_ip_cache
+    fi
+    [ "$_yt_manual" = "1" ] && info "✅ YouTube IPv6 巡检完成: ${_yt_summary:-无异常}"
+    return 0
+}
+
+yt_guard_schedule_type() {
+    if [ "$INIT" = "openrc" ] || [ "$OS_TYPE" = "alpine" ]; then
+        printf 'openrc-cron\n'
+    elif [ "$INIT" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+        printf 'systemd-timer\n'
+    elif [ -d /etc/cron.d ]; then
+        printf 'cron-d\n'
+    else
+        printf 'none\n'
+    fi
+}
+
+yt_guard_is_enabled() {
+    case "$(yt_guard_schedule_type)" in
+        openrc-cron)
+            [ -f /etc/crontabs/root ] && grep -qF "$YT_GUARD_CRON_TAG" /etc/crontabs/root 2>/dev/null
+            ;;
+        systemd-timer)
+            systemctl is-enabled "${YT_GUARD_TIMER_NAME}.timer" >/dev/null 2>&1
+            ;;
+        cron-d)
+            [ -f "$YT_GUARD_CRON_FILE" ]
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+yt_guard_enable() {
+    _yt_min="${1:-$YT_GUARD_DEFAULT_INTERVAL}"
+    case "$_yt_min" in
+        ''|*[!0-9]*|0)
+            err "❌ 巡检间隔必须为正整数（分钟）"
+            return 1
+            ;;
+    esac
+    if [ "$_yt_min" -gt 59 ]; then
+        warn "⚠️ 巡检间隔最大支持 59 分钟，已自动调整为 59"
+        _yt_min=59
+    fi
+
+    _yt_cmd="/usr/local/bin/sbox warp yt-guard run"
+    case "$(yt_guard_schedule_type)" in
+        openrc-cron)
+            mkdir -p /etc/crontabs || return 1
+            _yt_ctmp="/etc/crontabs/root.yt.$$"
+            if [ -f /etc/crontabs/root ]; then
+                grep -vF "$YT_GUARD_CRON_TAG" /etc/crontabs/root > "$_yt_ctmp" 2>/dev/null || : > "$_yt_ctmp"
+            else
+                : > "$_yt_ctmp"
+            fi
+            printf '*/%s * * * * %s >/dev/null 2>&1 %s\n' "$_yt_min" "$_yt_cmd" "$YT_GUARD_CRON_TAG" >> "$_yt_ctmp"
+            chmod 600 "$_yt_ctmp" 2>/dev/null || true
+            mv -f "$_yt_ctmp" /etc/crontabs/root
+            if command -v rc-update >/dev/null 2>&1; then
+                rc-update show default 2>/dev/null | grep -qw crond || rc-update add crond default >/dev/null 2>&1 || true
+            fi
+            if command -v rc-service >/dev/null 2>&1; then
+                if rc-service crond status >/dev/null 2>&1; then
+                    rc-service crond restart >/dev/null 2>&1 || true
+                else
+                    rc-service crond start >/dev/null 2>&1 || warn "⚠️ OpenRC crond 启动失败，请手动执行 rc-service crond start"
+                fi
+            fi
+            ;;
+        systemd-timer)
+            cat > "/etc/systemd/system/${YT_GUARD_TIMER_NAME}.service" <<EOF
+[Unit]
+Description=sbox WARP YouTube IPv6 403 guard check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${_yt_cmd}
+EOF
+            cat > "/etc/systemd/system/${YT_GUARD_TIMER_NAME}.timer" <<EOF
+[Unit]
+Description=sbox WARP YouTube IPv6 403 guard timer (${_yt_min}m)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=${_yt_min}min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+EOF
+            systemctl daemon-reload
+            systemctl enable --now "${YT_GUARD_TIMER_NAME}.timer" >/dev/null 2>&1 || {
+                err "❌ 启用 ${YT_GUARD_TIMER_NAME}.timer 失败"
+                return 1
+            }
+            ;;
+        cron-d)
+            cat > "$YT_GUARD_CRON_FILE" <<EOF
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/${_yt_min} * * * * root ${_yt_cmd} >/dev/null 2>&1
+EOF
+            chmod 644 "$YT_GUARD_CRON_FILE"
+            ;;
+        *)
+            err "❌ 未检测到支持的 cron 或 systemd timer 环境"
+            return 1
+            ;;
+    esac
+
+    yt_guard_state_set "YT_GUARD_INTERVAL" "$_yt_min"
+    warp_log "YouTube 403 自动守护已开启 (周期: 每 ${_yt_min} 分钟)"
+    info "✅ 已开启 YouTube IPv6 403 自动守护（每 ${_yt_min} 分钟巡检一次，零常驻内存）"
+    info "⏳ 正在执行首次 YouTube IPv6 出口健康检查（约 5-15 秒），请稍候..."
+    yt_guard_run --manual || true
+}
+
+yt_guard_uninstall() {
+    if [ -f /etc/crontabs/root ] && grep -qF "$YT_GUARD_CRON_TAG" /etc/crontabs/root 2>/dev/null; then
+        _yt_ctmp="/etc/crontabs/root.yt.$$"
+        grep -vF "$YT_GUARD_CRON_TAG" /etc/crontabs/root > "$_yt_ctmp" 2>/dev/null || : > "$_yt_ctmp"
+        chmod 600 "$_yt_ctmp" 2>/dev/null || true
+        mv -f "$_yt_ctmp" /etc/crontabs/root
+        if command -v rc-service >/dev/null 2>&1 && rc-service crond status >/dev/null 2>&1; then
+            rc-service crond restart >/dev/null 2>&1 || true
+        fi
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now "${YT_GUARD_TIMER_NAME}.timer" >/dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/${YT_GUARD_TIMER_NAME}.timer" "/etc/systemd/system/${YT_GUARD_TIMER_NAME}.service"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    rm -f "$YT_GUARD_CRON_FILE" "$YT_GUARD_STATE" "$YT_AAAA_CACHE" 2>/dev/null || true
+}
+
+yt_guard_disable() {
+    yt_guard_uninstall
+    warp_log "YouTube 403 自动守护已关闭并清理定时任务与状态缓存"
+    info "✅ 已关闭 YouTube IPv6 403 自动守护（定时任务与缓存已清理）"
+}
+
+yt_guard_reset() {
+    yt_guard_reset_channels
+    yt_guard_invalidate_aaaa_cache
+    warp_log "YouTube 403 守护冷却状态已手动重置"
+    info "✅ 已清除所有通道的熔断冷却与 AAAA 缓存"
+}
+
+yt_guard_badge() {
+    if ! yt_guard_is_enabled; then
+        printf '已关闭\n'
+        return 0
+    fi
+    _yt_now=$(date +%s)
+    _yt_in_cool=0
+    for _yt_ch in wg1 wg2 wg3 mq_main mq_backup; do
+        _yt_cu=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
+        case "$_yt_cu" in ''|*[!0-9]*) _yt_cu=0 ;; esac
+        if [ "$_yt_cu" -gt "$_yt_now" ]; then
+            _yt_in_cool=1
+            break
+        fi
+    done
+    if [ "$_yt_in_cool" = "1" ]; then
+        printf '已开启 · 部分通道冷却中\n'
+    else
+        printf '已开启 (%sm)\n' "$(yt_guard_state_get YT_GUARD_INTERVAL "$YT_GUARD_DEFAULT_INTERVAL")"
+    fi
+}
+
+yt_guard_status() {
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+    menu_title "YouTube IPv6 403 自动守护状态"
+    if yt_guard_is_enabled; then
+        _yt_st="已开启"
+    else
+        _yt_st="已关闭"
+    fi
+    _yt_int=$(yt_guard_state_get "YT_GUARD_INTERVAL" "$YT_GUARD_DEFAULT_INTERVAL")
+    _yt_last=$(yt_guard_state_get "YT_GUARD_LAST_CHECK" "0")
+    _yt_last_str="从未执行"
+    case "$_yt_last" in
+        ''|*[!0-9]*|0) ;;
+        *) _yt_last_str=$(date -d "@$_yt_last" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -D '%s' -d "$_yt_last" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "$_yt_last") ;;
+    esac
+    _yt_aaaa_disp="未缓存"
+    if [ -s "$YT_AAAA_CACHE" ]; then
+        _yt_aaaa_disp=$(cut -d'|' -f2 "$YT_AAAA_CACHE" 2>/dev/null || printf '未缓存')
+    fi
+    echo "  守护状态  : $_yt_st (调度: $(yt_guard_schedule_type), 周期: 每 ${_yt_int} 分钟)"
+    echo "  WARP 模式 : $WARP_MODE"
+    echo "  AAAA 缓存 : $_yt_aaaa_disp"
+    echo "  上次巡检  : $_yt_last_str"
+    echo "  巡检摘要  : $(yt_guard_state_get YT_GUARD_LAST_SUMMARY '暂无')"
+    echo "  累计自愈  : $(yt_guard_state_get YT_GUARD_TOTAL_HEALED '0') 次 (最近: $(yt_guard_state_get YT_GUARD_LAST_HEAL '无'))"
+    echo "  ----------------------------------------------------------------"
+    _yt_now=$(date +%s)
+    _yt_chs=$(yt_guard_active_channels)
+    if [ -n "$_yt_chs" ]; then
+        for _yt_ch in $_yt_chs; do
+            _yt_lbl=$(yt_guard_channel_label "$_yt_ch")
+            _yt_cs=$(yt_guard_state_get "CH_${_yt_ch}_STATUS" "未检测")
+            _yt_sk=$(yt_guard_state_get "CH_${_yt_ch}_STREAK" "0")
+            _yt_cu=$(yt_guard_state_get "CH_${_yt_ch}_COOLDOWN" "0")
+            case "$_yt_cu" in ''|*[!0-9]*) _yt_cu=0 ;; esac
+            if [ "$_yt_cu" -gt "$_yt_now" ]; then
+                _yt_cool_str="冷却剩余 $((_yt_cu - _yt_now))s"
+            else
+                _yt_cool_str="正常"
+            fi
+            printf '  %-24s | 状态: %-14s | 连败: %s | %s\n' "$_yt_lbl" "$_yt_cs" "$_yt_sk" "$_yt_cool_str"
+        done
+    else
+        echo "  当前无运行中的 WARP 通道"
+    fi
+}
+
+yt_guard_menu() {
+    while true; do
+        menu_title "YouTube IPv6 403 自动守护 [$(yt_guard_badge)]"
+        menu_option 1 "开启 / 更新巡检周期（默认每 10 分钟，零常驻）"
+        menu_option 2 "立即执行一次手动巡检（忽略冷却期）"
+        menu_option 3 "查看守护状态与各通道冷却详情"
+        menu_option 4 "查看近期 WARP / 自愈日志"
+        menu_option 5 "重置熔断冷却状态"
+        menu_option 6 "关闭自动守护并清理定时任务"
+        menu_option 0 "返回"
+        ask "请选择 [0-6]: "
+        _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        case "$_yt_sel" in
+            1)
+                ask "请输入巡检周期（分钟）[默认 10]: "
+                _yt_m=$(printf '%s' "${REPLY:-10}" | tr -d ' \t\r')
+                yt_guard_enable "$_yt_m"
+                pause
+                ;;
+            2)
+                info "⏳ 正在手动巡检 WARP 出口 YouTube IPv6 状态（约 5-15 秒），请稍候..."
+                yt_guard_run --manual
+                pause
+                ;;
+            3) yt_guard_status; pause ;;
+            4) tail -n 50 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 日志"; pause ;;
+            5) yt_guard_reset; pause ;;
+            6) yt_guard_disable; pause ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入: $_yt_sel"; pause ;;
+        esac
+    done
+}
+
+yt_guard_command() {
+    _yt_sub="${1:-status}"
+    case "$_yt_sub" in
+        on|enable) shift || true; yt_guard_enable "${1:-$YT_GUARD_DEFAULT_INTERVAL}" ;;
+        off|disable) yt_guard_disable ;;
+        status) yt_guard_status ;;
+        check|run)
+            if [ "$_yt_sub" = "check" ]; then
+                yt_guard_run --manual
+            else
+                yt_guard_run
+            fi
+            ;;
+        reset) yt_guard_reset ;;
+        menu) yt_guard_menu ;;
+        *)
+            err "用法: sbox warp yt-guard [on [分钟]|off|status|check|reset|menu]"
+            return 2
+            ;;
+    esac
 }
 
 # === [module: 90_main.sh] ===
@@ -6373,6 +7162,7 @@ uninstall_all() {
     confirm "确认卸载？" || return 1
     cp -f "$CONF_FILE" /root/singbox-config-backup.json 2>/dev/null || true
     svc stop >/dev/null 2>&1 || true
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     warp_remove_managed_resources
     case "$INIT" in
         systemd)

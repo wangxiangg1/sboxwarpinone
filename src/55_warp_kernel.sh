@@ -1427,6 +1427,7 @@ warp_disable_body() {
     fi
     warp_cleanup_interfaces
     rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE" "$WARP_PAUSE_FLAG"
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已将 sing-box 路由恢复到启用 WARP 前的出站，并移除 sboxwg1/2/3"
     warn "旧 warp 接口和系统策略路由未更改。"
 }
@@ -1538,6 +1539,8 @@ warp_toggle_pause() {
 warp_refresh_slot_ip() {
     _warp_slot="$1"
     _warp_max_tries="$2"
+    _warp_check_mode="${3:-v4}"
+    _warp_yt_aaaa="${4:-}"
     _warp_iface=$(warp_interface_name "$_warp_slot")
     _warp_old_account=$(warp_account_json "$_warp_slot" 2>/dev/null || true)
     if [ -z "$_warp_old_account" ]; then
@@ -1546,8 +1549,13 @@ warp_refresh_slot_ip() {
     fi
     _warp_old_endpoint=$(printf '%s\n' "$_warp_old_account" | jq -r '.endpoint // empty')
     [ -n "$_warp_old_endpoint" ] || _warp_old_endpoint=$(warp_initial_endpoint "$_warp_slot")
-    _warp_init_v4=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
-    info "通道 $_warp_slot 当前 IPv4: ${_warp_init_v4:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    if [ "$_warp_check_mode" = "yt" ]; then
+        _warp_init_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+        info "通道 $_warp_slot 当前 IPv6: ${_warp_init_ip:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    else
+        _warp_init_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
+        info "通道 $_warp_slot 当前 IPv4: ${_warp_init_ip:-未知}，最多尝试刷新 ${_warp_max_tries} 次"
+    fi
 
     _warp_try=1
     while [ "$_warp_try" -le "$_warp_max_tries" ]; do
@@ -1569,8 +1577,12 @@ warp_refresh_slot_ip() {
             continue
         fi
         sleep 1
-        _warp_new_v4=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
-        if [ -z "$_warp_new_v4" ]; then
+        if [ "$_warp_check_mode" = "yt" ]; then
+            _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+        else
+            _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
+        fi
+        if [ -z "$_warp_new_ip" ]; then
             warp_save_account "$_warp_slot" "$_warp_old_account" >/dev/null 2>&1 || true
             warp_apply_interface "$_warp_slot" "$_warp_old_endpoint" >/dev/null 2>&1 || true
             warn "⚠️ 通道 $_warp_slot 第 ${_warp_try} 次新账号出口探测失败，已回退原账号"
@@ -1579,16 +1591,27 @@ warp_refresh_slot_ip() {
         fi
         _warp_old_account="$_warp_new_account"
         _warp_old_endpoint="$_warp_new_endpoint"
-        if [ -z "$_warp_init_v4" ] || [ "$_warp_new_v4" != "$_warp_init_v4" ]; then
-            warp_log "通道 $_warp_slot 刷新 IP 成功 (${_warp_init_v4:-未知} -> $_warp_new_v4，第 ${_warp_try}/${_warp_max_tries} 次)"
-            info "✅ 通道 $_warp_slot 刷新 IP 成功: ${_warp_init_v4:-未知} -> $_warp_new_v4（第 ${_warp_try} 次）"
-            return 0
+
+        if [ "$_warp_check_mode" = "yt" ]; then
+            _warp_yt_code=$(yt_guard_probe_wg_slot "$_warp_slot" "$_warp_yt_aaaa")
+            if [ "$_warp_yt_code" != "403" ] && ! yt_guard_is_transient_code "$_warp_yt_code"; then
+                warp_log "YouTube 403 自愈成功: Kernel-通道${_warp_slot} (${_warp_init_ip:-未知} -> $_warp_new_ip, 状态=${_warp_yt_code})"
+                info "✅ 通道 $_warp_slot 刷新成功: ${_warp_init_ip:-未知} -> $_warp_new_ip (YouTube=${_warp_yt_code})"
+                return 0
+            fi
+            warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次换号后 YouTube 仍返回 ${_warp_yt_code} (IPv6: $_warp_new_ip)"
+        else
+            if [ -z "$_warp_init_ip" ] || [ "$_warp_new_ip" != "$_warp_init_ip" ]; then
+                warp_log "通道 $_warp_slot 刷新 IP 成功 (${_warp_init_ip:-未知} -> $_warp_new_ip，第 ${_warp_try}/${_warp_max_tries} 次)"
+                info "✅ 通道 $_warp_slot 刷新 IP 成功: ${_warp_init_ip:-未知} -> $_warp_new_ip（第 ${_warp_try} 次）"
+                return 0
+            fi
+            warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次分配到相同 IPv4: $_warp_new_ip"
         fi
-        warn "⚠️ 通道 $_warp_slot 第 ${_warp_try}/${_warp_max_tries} 次分配到相同 IPv4: $_warp_new_v4"
         _warp_try=$((_warp_try + 1))
     done
 
-    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，IPv4 仍为 ${_warp_init_v4:-未知}"
+    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新"
     return 1
 }
 
@@ -1667,21 +1690,25 @@ run_warp_setup() {
     command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
 
     if [ "$WARP_MODE" = "masque" ]; then
+        _yt_badge=""
+        command -v yt_guard_badge >/dev/null 2>&1 && _yt_badge=" [$(yt_guard_badge)]"
         menu_title "WARP 管理中心 · 当前模式：MASQUE (usque)"
         warp_show_channel_summary
         echo "  注：dual 主路与 l4-socks 仅转发 TCP；需转发 UDP 时请选单路 socks。"
         menu_option 1 "安装 / 切换 MASQUE 子模式（双路热备默认 / 单路可选）"
         menu_option 2 "查看 MASQUE 状态与双栈出口 IP"
-        menu_option 3 "重新注册 MASQUE 账号（带失败回滚保护）"
+        menu_option 3 "刷新 WARP 出口 IP（重启 usque 服务，不重注册账号）"
+        menu_option 4 "YouTube IPv6 403 自动守护${_yt_badge}"
+        menu_option 5 "重新注册 MASQUE 账号（带失败回滚保护）"
         if warp_is_paused; then
-            menu_option 4 "恢复 MASQUE（启动 usque 并切回自动优选）"
+            menu_option 6 "恢复 MASQUE（启动 usque 并切回自动优选）"
         else
-            menu_option 4 "暂停 MASQUE（停用 usque 切回直连，保留账号）"
+            menu_option 6 "暂停 MASQUE（停用 usque 切回直连，保留账号）"
         fi
-        menu_option 5 "彻底卸载 MASQUE（先安全切回直连再清理）"
-        menu_option 6 "切换回「三路内核态 WireGuard UDP（默认模式）」"
+        menu_option 7 "彻底卸载 MASQUE（先安全切回直连再清理）"
+        menu_option 8 "切换回「三路内核态 WireGuard UDP（默认模式）」"
         menu_option 0 "返回"
-        ask "请选择 [0-6]: "
+        ask "请选择 [0-8]: "
         _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_warp_choice" in
             1)
@@ -1694,12 +1721,22 @@ run_warp_setup() {
                 pause
                 ;;
             2) masque_status; pause ;;
-            3) masque_reregister; pause ;;
-            4)
+            3)
+                if [ "$MASQUE_ARCH" = "dual" ]; then
+                    ask "刷新目标 [all=滚动全刷(默认) / 1=仅主路 / 2=仅备路]: "
+                    masque_refresh_ips "$(printf '%s' "${REPLY:-all}" | tr -d ' \t\r')"
+                else
+                    masque_refresh_ips "main"
+                fi
+                pause
+                ;;
+            4) yt_guard_menu ;;
+            5) masque_reregister; pause ;;
+            6)
                 if warp_is_paused; then masque_resume; else masque_pause; fi
                 pause
                 ;;
-            5)
+            7)
                 if confirm "将先安全切回直连并彻底清理 usque 服务、配置与二进制。继续？"; then
                     masque_uninstall
                 else
@@ -1707,7 +1744,7 @@ run_warp_setup() {
                 fi
                 pause
                 ;;
-            6)
+            8)
                 run_warp_install_flow
                 pause
                 ;;
@@ -1717,29 +1754,33 @@ run_warp_setup() {
         return 0
     fi
 
+    _yt_badge=""
+    command -v yt_guard_badge >/dev/null 2>&1 && _yt_badge=" [$(yt_guard_badge)]"
     menu_title "WARP 管理中心 · 当前模式：WireGuard UDP（默认）"
     warp_show_channel_summary
     menu_option 1 "安装 / 启用三路内核态 WARP"
     menu_option 2 "查看通道状态与出口 IP"
     menu_option 3 "立即执行一次保活修复"
     menu_option 4 "刷新指定通道出口 IP"
+    menu_option 5 "YouTube IPv6 403 自动守护${_yt_badge}"
     if warp_is_paused; then
-        menu_option 5 "恢复 WARP（切回自动优选）"
+        menu_option 6 "恢复 WARP（切回自动优选）"
     else
-        menu_option 5 "暂停 WARP（临时切回直连，保留接口）"
+        menu_option 6 "暂停 WARP（临时切回直连，保留接口）"
     fi
-    menu_option 6 "停用自动出站并移除管理接口"
-    menu_option 7 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
+    menu_option 7 "停用自动出站并移除管理接口"
+    menu_option 8 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
     menu_option 0 "返回"
-    ask "请选择 [0-7]: "
+    ask "请选择 [0-8]: "
     _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
     case "$_warp_choice" in
         1) run_warp_install_flow; pause ;;
         2) warp_status; pause ;;
         3) warp_repair_once; pause ;;
         4) warp_refresh_ips; pause ;;
-        5) warp_toggle_pause; pause ;;
-        6)
+        5) yt_guard_menu ;;
+        6) warp_toggle_pause; pause ;;
+        7)
             if confirm "将恢复 sing-box 原有出站并删除 sboxwg1/2/3。继续？"; then
                 warp_disable
             else
@@ -1747,7 +1788,7 @@ run_warp_setup() {
             fi
             pause
             ;;
-        7)
+        8)
             if ! masque_choose_arch_menu; then
                 info "已取消"
                 pause
@@ -1775,7 +1816,18 @@ warp_command() {
             fi
             ;;
         repair) warp_repair_once ;;
-        refresh) shift; warp_refresh_ips "$@" ;;
+        refresh)
+            shift
+            if [ "$WARP_MODE" = "masque" ] && command -v masque_refresh_ips >/dev/null 2>&1; then
+                masque_refresh_ips "$@"
+            else
+                warp_refresh_ips "$@"
+            fi
+            ;;
+        yt-guard)
+            shift
+            yt_guard_command "$@"
+            ;;
         pause)
             if [ "$WARP_MODE" = "masque" ] && command -v masque_pause >/dev/null 2>&1; then
                 masque_pause
@@ -1813,7 +1865,7 @@ warp_command() {
         daemon) warp_daemon ;;
         log) tail -n 100 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 保活日志" ;;
         *)
-            err "用法: sbox warp [menu|install|status|repair|refresh|pause|resume|api|disable|masque|daemon|log]"
+            err "用法: sbox warp [menu|install|status|repair|refresh|yt-guard|pause|resume|api|disable|masque|daemon|log]"
             return 2
             ;;
     esac

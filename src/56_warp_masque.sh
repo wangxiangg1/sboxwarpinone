@@ -1092,6 +1092,23 @@ masque_show_channel_summary() {
     fi
 }
 
+masque_wait_tunnel_ready() {
+    _mq_p="$1"
+    _mq_try=0
+    while [ "$_mq_try" -lt 5 ]; do
+        _mq_res=$(masque_probe_port "$_mq_p")
+        _mq_wok="${_mq_res##*|}"
+        _mq_rest="${_mq_res%|*}"
+        _mq_v6="${_mq_rest#*|}"
+        if [ "$_mq_wok" = "on" ] && [ -n "$_mq_v6" ] && [ "$_mq_v6" != "未获取" ]; then
+            return 0
+        fi
+        sleep 2
+        _mq_try=$((_mq_try + 1))
+    done
+    return 1
+}
+
 masque_verify_port_ready() {
     _mq_p="$1"
     _mq_try=0
@@ -1254,6 +1271,81 @@ masque_status() {
     fi
 }
 
+masque_restart_one_svc() {
+    _mq_svc="$1"
+    case "$INIT" in
+        systemd) systemctl restart "${_mq_svc}.service" ;;
+        openrc)  rc-service "$_mq_svc" restart ;;
+        *) return 1 ;;
+    esac
+}
+
+masque_refresh_one_nolock() {
+    _mq_role="$1"
+    warp_load_mode_env
+    if [ "$_mq_role" = "backup" ]; then
+        _mq_svc="sbox-usque-backup"
+        _mq_port="$MASQUE_PORT_BACKUP"
+        _mq_lbl="备路(:${MASQUE_PORT_BACKUP})"
+    else
+        _mq_svc="sbox-usque"
+        _mq_port="$MASQUE_PORT_MAIN"
+        _mq_lbl="主路(:${MASQUE_PORT_MAIN})"
+    fi
+
+    _mq_old_res=$(masque_probe_port "$_mq_port")
+    _mq_old_rest=${_mq_old_res%|*}
+    _mq_old_v6=${_mq_old_rest#*|}
+    info "🔄 正在重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（保留原账号）..."
+    if ! masque_restart_one_svc "$_mq_svc"; then
+        err "❌ 重启 ${_mq_svc} 失败"
+        return 1
+    fi
+    if ! masque_wait_tunnel_ready "$_mq_port"; then
+        warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
+        return 1
+    fi
+    rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
+    _mq_new_res=$(masque_probe_port "$_mq_port")
+    _mq_new_rest=${_mq_new_res%|*}
+    _mq_new_v6=${_mq_new_rest#*|}
+    warp_log "MASQUE ${_mq_lbl} 重启换 IP 完成 (${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知})"
+    info "✅ MASQUE ${_mq_lbl} 已就绪: IPv6 ${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知}"
+    return 0
+}
+
+masque_refresh_ips() (
+    warp_lock || exit 1
+    trap 'warp_unlock' EXIT
+    trap 'warp_unlock; exit 1' HUP INT TERM
+    warp_load_mode_env
+    if warp_is_paused; then
+        warn "⚠️ MASQUE 当前处于暂停状态，请先恢复后再刷新 IP"
+        exit 1
+    fi
+    _mq_target="${1:-all}"
+    case "$_mq_target" in
+        1|main)
+            masque_refresh_one_nolock "main" || exit 1
+            ;;
+        2|backup)
+            [ "$MASQUE_ARCH" = "dual" ] || { err "❌ 当前非双路模式，无备路可刷新"; exit 1; }
+            masque_refresh_one_nolock "backup" || exit 1
+            ;;
+        ""|all)
+            # 先备后主无感滚动重启，确保切换期间至少一路在线
+            if [ "$MASQUE_ARCH" = "dual" ]; then
+                masque_refresh_one_nolock "backup" || true
+            fi
+            masque_refresh_one_nolock "main" || exit 1
+            ;;
+        *)
+            err "用法: sbox warp refresh [all|1|2]"
+            exit 2
+            ;;
+    esac
+)
+
 masque_reregister() (
     warp_lock || exit 1
     trap 'warp_unlock' EXIT
@@ -1323,6 +1415,7 @@ masque_uninstall() (
     fi
     masque_remove_services
     rm -f "$MASQUE_CONF_MAIN" "$MASQUE_CONF_BACKUP" "$WARP_MODE_ENV" "$WARP_PAUSE_FLAG" "$WARP_ROUTE_BACKUP" "$MASQUE_BIN"
+    command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已彻底卸载 WARP MASQUE（sing-box 本体与入站节点不受影响）"
 )
 
