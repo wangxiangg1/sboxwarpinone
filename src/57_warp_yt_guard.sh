@@ -251,24 +251,36 @@ yt_guard_refresh_and_verify_channel() {
         mq_main|mq_backup)
             _yt_role="main"
             _yt_port="$MASQUE_PORT_MAIN"
+            _yt_keep_bak="0"
             if [ "$_yt_ch" = "mq_backup" ]; then
                 _yt_role="backup"
                 _yt_port="$MASQUE_PORT_BACKUP"
+            elif [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+                _yt_keep_bak="1"
+                command -v warp_clash_api_select >/dev/null 2>&1 && \
+                    warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 || true
             fi
             _yt_try=1
+            _yt_healed=0
             while [ "$_yt_try" -le "$_yt_max_tries" ]; do
                 warp_log "YouTube 403 自愈: ${_yt_label} 开始第 ${_yt_try}/${_yt_max_tries} 次重启换 IP"
-                if masque_refresh_one_nolock "$_yt_role"; then
+                if masque_refresh_one_nolock "$_yt_role" "$_yt_keep_bak"; then
                     _yt_recheck=$(yt_guard_probe_masque_port "$_yt_port" "$_yt_aaaa")
                     if [ "$_yt_recheck" != "403" ] && ! yt_guard_is_transient_code "$_yt_recheck"; then
                         warp_log "YouTube 403 自愈成功: ${_yt_label} 复测状态码=${_yt_recheck}"
-                        return 0
+                        _yt_healed=1
+                        break
                     fi
                     warp_log "YouTube 403 自愈复测: ${_yt_label} 第 ${_yt_try} 次重启后状态码=${_yt_recheck}"
                 fi
                 _yt_try=$((_yt_try + 1))
                 [ "$_yt_try" -le "$_yt_max_tries" ] && sleep 2
             done
+            if [ "$_yt_role" = "main" ] && [ "$_yt_keep_bak" = "1" ] && [ "$_yt_healed" = "1" ]; then
+                command -v warp_clash_api_select >/dev/null 2>&1 && \
+                    warp_clash_api_select "sbox-warp-auto" "sbox-warp-1" >/dev/null 2>&1 || true
+            fi
+            [ "$_yt_healed" = "1" ] && return 0
             return 1
             ;;
         *) return 1 ;;

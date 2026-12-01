@@ -6,7 +6,7 @@ WARP_MODE_ENV="${WARP_DIR}/mode.env"
 MASQUE_BIN="/usr/local/bin/usque"
 MASQUE_WATCHDOG_BIN="/usr/local/bin/sbox-usque-watchdog"
 MASQUE_WATCHDOG_SVC="sbox-usque-watchdog"
-MASQUE_WATCHDOG_VER="1"
+MASQUE_WATCHDOG_VER="2"
 MASQUE_CONF_MAIN="${WARP_DIR}/masque-primary.json"
 MASQUE_CONF_BACKUP="${WARP_DIR}/masque-backup.json"
 MASQUE_BASE_PORT="40000"
@@ -412,10 +412,11 @@ masque_write_watchdog_script() {
     cat > "$MASQUE_WATCHDOG_BIN" <<EOF
 #!/bin/sh
 # SBOX_WATCHDOG_VER=${MASQUE_WATCHDOG_VER}
-# sbox WARP MASQUE 轻量防假死守护（仅做进程自愈，不触碰 sing-box 路由与账号注册）
+# sbox WARP MASQUE 轻量防假死与主备切换守护（仅做进程自愈与 selector 幂等切备/回切，不触碰账号注册）
 
 MODE_ENV="${WARP_MODE_ENV}"
 PAUSE_FLAG="${WARP_PAUSE_FLAG}"
+CONF_FILE="${CONF_FILE}"
 EOF
     cat >> "$MASQUE_WATCHDOG_BIN" <<'EOF'
 TRACE_URL="https://www.cloudflare.com/cdn-cgi/trace"
@@ -453,6 +454,44 @@ _restart_svc() {
     esac
 }
 
+# 动态读取 config.json 的 Clash API 地址与 secret，幂等切换 sbox-warp-auto（先读 .now，不一致才 PUT）
+_clash_ensure_target() {
+    _ct_target="$1"
+    [ -n "$_ct_target" ] && [ -f "$CONF_FILE" ] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    _ct_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_ct_ctrl" ] || return 0
+    case "$_ct_ctrl" in
+        :*) _ct_ctrl="127.0.0.1${_ct_ctrl}" ;;
+        0.0.0.0:*) _ct_ctrl="127.0.0.1:${_ct_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _ct_ctrl="127.0.0.1:${_ct_ctrl#\[::\]:}" ;;
+    esac
+    _ct_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    if [ -n "$_ct_secret" ]; then
+        _ct_resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ct_secret}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+    else
+        _ct_resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+    fi
+    [ -n "$_ct_resp" ] || return 0
+    _ct_now=$(printf '%s' "$_ct_resp" | jq -r '.now // empty' 2>/dev/null || true)
+    [ "$_ct_now" = "$_ct_target" ] && return 0
+    if [ -n "$_ct_secret" ]; then
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ct_secret}" \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ct_target}\"}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+    else
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ct_target}\"}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+    fi
+}
+
 _next_cooldown() {
     case "$1" in
         0)    echo 300 ;;
@@ -472,22 +511,31 @@ sleep 15
 
 while true; do
     if [ "$WARP_MODE" != "masque" ] || [ -f "$PAUSE_FLAG" ]; then
-        sleep 60
+        sleep 30
         continue
     fi
 
     now=$(date +%s 2>/dev/null || echo 0)
 
-    # 1. 主路每 60s 巡检一次
+    # 1. 主路每 30s 巡检一次（故障 30s 内切备，连败 6 次 = 3 分钟且经防误杀后重启）
     if _probe_socks "$MASQUE_PORT_MAIN"; then
         main_fail=0
         main_cd=0
         main_next_ts=0
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            _clash_ensure_target "sbox-warp-1"
+        fi
     else
         main_fail=$((main_fail + 1))
-        if [ "$main_fail" -ge 3 ] && [ "$now" -ge "$main_next_ts" ]; then
+        bak_ok=0
+        if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+            bak_ok=1
+            # 每轮幂等切备：即便故障期间 sing-box 重启重置 selector，30s 内也会自动补切
+            _clash_ensure_target "sbox-warp-2"
+        fi
+        if [ "$main_fail" -ge 6 ] && [ "$now" -ge "$main_next_ts" ]; then
             net_ok=0
-            if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+            if [ "$bak_ok" -eq 1 ]; then
                 net_ok=1
             elif _probe_direct; then
                 net_ok=1
@@ -500,8 +548,8 @@ while true; do
         fi
     fi
 
-    # 2. 备路每 10 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
-    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 10)) -eq 0 ]; then
+    # 2. 备路每 20 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
+    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 20)) -eq 0 ]; then
         if _probe_socks "$MASQUE_PORT_BACKUP"; then
             bak_cd=0
             bak_next_ts=0
@@ -533,7 +581,7 @@ while true; do
 
     tick=$((tick + 1))
     [ "$tick" -ge 1000000 ] && tick=0
-    sleep 60
+    sleep 30
 done
 EOF
     chmod +x "$MASQUE_WATCHDOG_BIN"
@@ -789,6 +837,7 @@ masque_build_singbox_config() {
         [ -n "$_mq_secret" ] || _mq_secret=$(warp_gen_secret)
     fi
 
+    _mq_mid="${_mq_tmp}.mid.$$"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         jq --argjson p1 "$MASQUE_PORT_MAIN" --argjson p2 "$MASQUE_PORT_BACKUP" \
            --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
@@ -813,48 +862,21 @@ masque_build_singbox_config() {
                     version: "5"
                 },
                 {
-                    type: "urltest",
+                    type: "selector",
                     tag: "sbox-warp-auto",
                     outbounds: ["sbox-warp-1", "sbox-warp-2"],
-                    url: "https://www.cloudflare.com/cdn-cgi/trace",
-                    interval: "1m",
-                    tolerance: 10,
-                    idle_timeout: "15m"
+                    default: "sbox-warp-1"
                 }
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
-            | .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
-            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
-                .dns.servers += [{
-                    type: "https",
-                    tag: "dns-warp",
-                    server: "8.8.8.8",
-                    detour: "sbox-warp-auto"
-                }]
-                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
-                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                | if $si >= 0 then
-                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-                  else
-                    .route.rules = ([$rr] + .route.rules)
-                  end
-              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
                     { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
                 else {} end
             ))
-        ' "$CONF_FILE" > "$_mq_tmp"
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
     else
         jq --argjson p1 "$MASQUE_PORT_MAIN" \
            --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
@@ -883,38 +905,20 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
-            | .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
-            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
-                .dns.servers += [{
-                    type: "https",
-                    tag: "dns-warp",
-                    server: "8.8.8.8",
-                    detour: "sbox-warp-auto"
-                }]
-                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
-                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                | if $si >= 0 then
-                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-                  else
-                    .route.rules = ([$rr] + .route.rules)
-                  end
-              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
                     { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
                 else {} end
             ))
-        ' "$CONF_FILE" > "$_mq_tmp"
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
     fi
+    if json_reconcile_warp_rules "$_mq_mid" "$_mq_tmp" "$MASQUE_ARCH"; then
+        rm -f "$_mq_mid"
+        return 0
+    fi
+    rm -f "$_mq_mid"
+    return 1
 }
 
 # 输出格式: "<v4_ip>|<v6_ip>|<warp_state>"
@@ -1052,13 +1056,21 @@ masque_show_channel_summary() {
 
     _mq_delay1=""
     _mq_delay2=""
-    _mq_api_ok=0
     if command -v warp_query_outbound_delay >/dev/null 2>&1; then
-        if _mq_delay1=$(warp_query_outbound_delay "sbox-warp-1" 2>/dev/null); then
-            _mq_api_ok=1
-        fi
-        if [ "$_mq_api_ok" -eq 1 ] && [ "$MASQUE_ARCH" = "dual" ]; then
-            _mq_delay2=$(warp_query_outbound_delay "sbox-warp-2" 2>/dev/null || true)
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            _mq_dtmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-d.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-d.%s' "$$")
+            mkdir -p "$_mq_dtmp" 2>/dev/null || true
+            (warp_query_outbound_delay "sbox-warp-1" > "${_mq_dtmp}/d1" 2>/dev/null || true) &
+            _mq_dp1=$!
+            (warp_query_outbound_delay "sbox-warp-2" > "${_mq_dtmp}/d2" 2>/dev/null || true) &
+            _mq_dp2=$!
+            wait "$_mq_dp1" 2>/dev/null || true
+            wait "$_mq_dp2" 2>/dev/null || true
+            _mq_delay1=$(cat "${_mq_dtmp}/d1" 2>/dev/null || true)
+            _mq_delay2=$(cat "${_mq_dtmp}/d2" 2>/dev/null || true)
+            rm -rf "$_mq_dtmp"
+        else
+            _mq_delay1=$(warp_query_outbound_delay "sbox-warp-1" 2>/dev/null || true)
         fi
     fi
 
@@ -1283,7 +1295,9 @@ masque_restart_one_svc() {
 
 masque_refresh_one_nolock() {
     _mq_role="$1"
+    _mq_keep_backup="${2:-0}"
     warp_load_mode_env
+    _mq_did_failover=0
     if [ "$_mq_role" = "backup" ]; then
         _mq_svc="sbox-usque-backup"
         _mq_port="$MASQUE_PORT_BACKUP"
@@ -1292,6 +1306,9 @@ masque_refresh_one_nolock() {
         _mq_svc="sbox-usque"
         _mq_port="$MASQUE_PORT_MAIN"
         _mq_lbl="主路(:${MASQUE_PORT_MAIN})"
+        if [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
+            warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 && _mq_did_failover=1 || true
+        fi
     fi
 
     _mq_old_res=$(masque_probe_port "$_mq_port")
@@ -1305,6 +1322,9 @@ masque_refresh_one_nolock() {
     if ! masque_wait_tunnel_ready "$_mq_port"; then
         warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
         return 1
+    fi
+    if [ "$_mq_role" != "backup" ] && [ "$_mq_did_failover" = "1" ] && [ "$_mq_keep_backup" != "1" ]; then
+        warp_clash_api_select "sbox-warp-auto" "sbox-warp-1" >/dev/null 2>&1 || true
     fi
     rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
     _mq_new_res=$(masque_probe_port "$_mq_port")

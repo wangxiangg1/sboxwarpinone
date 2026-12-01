@@ -502,6 +502,7 @@ warp_query_active_lane() {
 warp_clash_api_get() {
     [ -f "$CONF_FILE" ] || return 1
     _wc_path="$1"
+    _wc_timeout="${2:-1}"
     _wc_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
     [ -n "$_wc_ctrl" ] || return 1
     case "$_wc_ctrl" in
@@ -511,19 +512,55 @@ warp_clash_api_get() {
     esac
     _wc_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
     if [ -n "$_wc_secret" ]; then
-        curl -fsS --connect-timeout 1 --max-time 1 \
+        curl -fsS --connect-timeout 1 --max-time "$_wc_timeout" \
             -H "Authorization: Bearer ${_wc_secret}" \
             "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
     else
-        curl -fsS --connect-timeout 1 --max-time 1 \
+        curl -fsS --connect-timeout 1 --max-time "$_wc_timeout" \
             "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
     fi
 }
 
+# 幂等切换 Clash API selector 代理组（先读 .now，不一致才发 PUT）
+warp_clash_api_select() {
+    _ws_group="${1:-sbox-warp-auto}"
+    _ws_target="$2"
+    [ -n "$_ws_target" ] && [ -f "$CONF_FILE" ] || return 1
+    _ws_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_ws_ctrl" ] || return 1
+    case "$_ws_ctrl" in
+        :*) _ws_ctrl="127.0.0.1${_ws_ctrl}" ;;
+        0.0.0.0:*) _ws_ctrl="127.0.0.1:${_ws_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _ws_ctrl="127.0.0.1:${_ws_ctrl#\[::\]:}" ;;
+    esac
+    _ws_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    _ws_cur=$(warp_clash_api_get "/proxies/${_ws_group}" 2 | jq -r '.now // empty' 2>/dev/null || true)
+    [ "$_ws_cur" = "$_ws_target" ] && return 0
+    if [ -n "$_ws_secret" ]; then
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ws_secret}" \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ws_target}\"}" \
+            "http://${_ws_ctrl}/proxies/${_ws_group}" >/dev/null 2>&1
+    else
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ws_target}\"}" \
+            "http://${_ws_ctrl}/proxies/${_ws_group}" >/dev/null 2>&1
+    fi
+}
+
 warp_query_outbound_delay() {
-    _wd_resp=$(warp_clash_api_get "/proxies/${1}") || return 1
+    _wd_resp=$(warp_clash_api_get "/proxies/${1}" 1) || return 1
     [ -n "$_wd_resp" ] || return 1
     _wd_ms=$(printf '%s' "$_wd_resp" | jq -r '[.history[]?.delay // empty] | map(select(type == "number" and . > 0)) | last // empty' 2>/dev/null || true)
+    if [ -z "$_wd_ms" ] || [ "$_wd_ms" = "0" ]; then
+        # selector 模式下无 urltest 自动测速历史，按需触发一次轻量单次测速（同时填充 history 缓存）
+        _wd_probe=$(warp_clash_api_get "/proxies/${1}/delay?timeout=2000&url=https://www.cloudflare.com/cdn-cgi/trace" 3 || true)
+        if [ -n "$_wd_probe" ]; then
+            _wd_ms=$(printf '%s' "$_wd_probe" | jq -r '.delay // empty' 2>/dev/null || true)
+        fi
+    fi
     case "$_wd_ms" in
         ''|*[!0-9]*) return 0 ;;
         0) return 0 ;;
@@ -713,6 +750,7 @@ warp_build_install_config() {
         _warp_ctrl="127.0.0.1:$(warp_pick_local_port)"
         [ -n "$_warp_secret" ] || _warp_secret=$(warp_gen_secret)
     fi
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --slurpfile accounts "$WARP_FILE" --arg ctrl "$_warp_ctrl" --arg secret "$_warp_secret" '
         .outbounds = ((.outbounds // []) | map(select(
             (.tag // "") != "sbox-warp-auto" and
@@ -736,21 +774,19 @@ warp_build_install_config() {
         }]
         | .route = (.route // {})
         | .route.final = "sbox-warp-auto"
-        | .dns = (.dns // {})
-        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-        | .route.rules = ((.route.rules // []) | map(select(
-            ((.action // "") == "resolve" and (
-                (.server // "") == "dns-warp" or
-                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-            )) | not
-        )))
         | .experimental = (.experimental // {})
         | .experimental.clash_api = ((.experimental.clash_api // {}) + (
             if (.experimental.clash_api.external_controller // "") == "" then
                 { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
             else {} end
         ))
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp" ""; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_enable_clash_api() {
@@ -781,6 +817,7 @@ warp_enable_clash_api() {
 warp_build_restore_config() {
     _warp_tmp="$1"
     _warp_previous=$(warp_fallback_target)
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --arg previous "$_warp_previous" '
         .outbounds = ((.outbounds // []) | map(select(
             (.tag // "") != "sbox-warp-auto" and
@@ -788,16 +825,14 @@ warp_build_restore_config() {
             (.tag // "") != "sbox-warp-2" and
             (.tag // "") != "sbox-warp-3"
         )))
-        | .dns = (.dns // {})
-        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-        | .route.rules = ((.route.rules // []) | map(select(
-            ((.action // "") == "resolve" and (
-                (.server // "") == "dns-warp" or
-                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-            )) | not
-        )))
         | if .route.final == "sbox-warp-auto" then .route.final = $previous else . end
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp" ""; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_is_paused() {
@@ -856,20 +891,17 @@ warp_fallback_streak() {
 warp_build_route_final_config() {
     _warp_tmp="$1"
     _warp_final_tag="$2"
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --arg final "$_warp_final_tag" '
         .route = (.route // {})
         | .route.final = $final
-        | if ($final != "sbox-warp-auto" and $final != "sbox-warp-1") then
-            .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-          else . end
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp"; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_switch_route_final() {

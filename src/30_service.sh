@@ -592,39 +592,38 @@ check_and_migrate_services() {
                 _cm_need_wd=1
             fi
 
-            # 2c. 检查 MASQUE dual 模式 config.json 中旧 urltest 参数 (interval=2m / tolerance=80)
+            # 2c. 检查 MASQUE dual 模式 config.json 中 sbox-warp-auto 是否已迁移为 selector 严格主备
             if [ "$MASQUE_ARCH" = "dual" ] && [ -f "$CONF_FILE" ]; then
-                _cm_ut_iv=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .interval // empty' "$CONF_FILE" 2>/dev/null || true)
-                _cm_ut_tol=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .tolerance // empty' "$CONF_FILE" 2>/dev/null || true)
-                if [ "$_cm_ut_iv" = "2m" ] || [ "$_cm_ut_tol" = "80" ]; then
-                    _cm_diffs="${_cm_diffs}  - MASQUE dual urltest: interval=${_cm_ut_iv:-未知}, tolerance=${_cm_ut_tol:-未知} -> 1m, 10\n"
+                _cm_ut_type=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .type // empty' "$CONF_FILE" 2>/dev/null || true)
+                _cm_ut_def=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .default // empty' "$CONF_FILE" 2>/dev/null || true)
+                if [ -n "$_cm_ut_type" ] && { [ "$_cm_ut_type" != "selector" ] || [ "$_cm_ut_def" != "sbox-warp-1" ]; }; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE dual 出站组 sbox-warp-auto: ${_cm_ut_type} -> selector (严格主备, default=sbox-warp-1)\n"
                     _cm_need_ut=1
                 fi
             fi
 
-            # 2d. 检查 MASQUE 非默认 DNS 策略下的 dns-warp 与 resolve 规则一致性
-            if [ -f "$CONF_FILE" ]; then
-                _cm_dw_ok=$(jq -r '
-                    (.route.final // "") as $final |
-                    (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
-                    if (($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
-                        any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks") and
-                        ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
-                        (any(.dns.servers[]?; (.tag // "") == "dns-warp" and (.type // "") == "https" and (.server // "") == "8.8.8.8" and (.detour // "") == $final) and
-                         any(.route.rules[]?; (.action // "") == "resolve" and (.server // "") == "dns-warp" and (.strategy // "") == $s))
+            # 2d. 基于 SSOT 统一对账检查 MASQUE DNS (dns-warp) 与路由托管规则 (resolve / quic / udp) 一致性
+            _cm_dw_tmp=""
+            if [ -f "$CONF_FILE" ] && [ "$_cm_need_ut" -eq 0 ] && command -v json_reconcile_warp_rules >/dev/null 2>&1; then
+                _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
+                if json_reconcile_warp_rules "$CONF_FILE" "$_cm_dw_tmp" "$MASQUE_ARCH" >/dev/null 2>&1; then
+                    if ! json_exec diff_warp_rules "$CONF_FILE" "$_cm_dw_tmp" >/dev/null 2>&1; then
+                        _cm_diffs="${_cm_diffs}  - MASQUE DNS / 路由托管规则 (dns-warp/resolve/UDP-QUIC): 参数与当前规范不一致 -> 已对齐\n"
+                        _cm_need_dw=1
                     else
-                        true
-                    end
-                ' "$CONF_FILE" 2>/dev/null || echo "true")
-                if [ "$_cm_dw_ok" != "true" ]; then
-                    _cm_diffs="${_cm_diffs}  - MASQUE DNS 解析规则 (dns-warp/resolve): 缺失或参数不一致 -> 已修复\n"
-                    _cm_need_dw=1
+                        rm -f "$_cm_dw_tmp"
+                        _cm_dw_tmp=""
+                    fi
+                else
+                    rm -f "$_cm_dw_tmp"
+                    _cm_dw_tmp=""
                 fi
             fi
         fi
     fi
 
     if [ -z "$_cm_diffs" ]; then
+        [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
         info "✅ 服务模板已是最新，无需重启"
         return 0
     fi
@@ -634,6 +633,7 @@ check_and_migrate_services() {
     ask "是否立即同步服务模板并重启受影响的服务？[Y/n]: "
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
+            [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
             info "ℹ️ 已跳过服务模板同步"
             return 1
             ;;
@@ -649,54 +649,29 @@ check_and_migrate_services() {
         _openrc_install_logrotate || _cm_err=1
     fi
     if [ "$_cm_need_ut" -eq 1 ]; then
-        info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
+        info "🔄 正在迁移 config.json 中 MASQUE dual 出站组为 selector 严格主备并同步托管规则..."
         _cm_ut_tmp="${CONF_DIR}/config.ut.mig.$$"
-        if jq '(.outbounds[] | select(.tag == "sbox-warp-auto")) |= (.interval = "1m" | .tolerance = 10)' "$CONF_FILE" > "$_cm_ut_tmp" 2>/dev/null \
+        if masque_build_singbox_config "$_cm_ut_tmp" >/dev/null 2>&1 \
             && "$CORE_BIN" check -c "$_cm_ut_tmp" >/dev/null 2>&1; then
             mv -f "$_cm_ut_tmp" "$CONF_FILE"
             chmod 600 "$CONF_FILE" 2>/dev/null || true
             _cm_need_sb_restart=1
         else
             rm -f "$_cm_ut_tmp"
-            warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            warn "⚠️ 迁移 MASQUE dual 出站组失败，已保留原 config.json"
             _cm_err=1
         fi
     fi
     if [ "$_cm_need_dw" -eq 1 ]; then
-        info "🔄 正在修复 MASQUE dns-warp 与 resolve 路由解析规则..."
-        _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
-        if jq '
-            (.route.final // "sbox-warp-auto") as $final |
-            (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
-            .dns = (.dns // {}) |
-            .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp"))) |
-            .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            ))) |
-            .dns.servers += [{
-                type: "https",
-                tag: "dns-warp",
-                server: "8.8.8.8",
-                detour: $final
-            }] |
-            ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr |
-            ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si |
-            if $si >= 0 then
-                .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-            else
-                .route.rules = ([$rr] + .route.rules)
-            end
-        ' "$CONF_FILE" > "$_cm_dw_tmp" 2>/dev/null \
+        info "🔄 正在同步 MASQUE DNS 与路由托管规则 (dns-warp/resolve/UDP-QUIC)..."
+        if [ -n "${_cm_dw_tmp:-}" ] && [ -s "$_cm_dw_tmp" ] \
             && "$CORE_BIN" check -c "$_cm_dw_tmp" >/dev/null 2>&1; then
             mv -f "$_cm_dw_tmp" "$CONF_FILE"
             chmod 600 "$CONF_FILE" 2>/dev/null || true
             _cm_need_sb_restart=1
         else
-            rm -f "$_cm_dw_tmp"
-            warn "⚠️ 修复 MASQUE dns-warp/resolve 规则失败，已保留原 config.json"
+            [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+            warn "⚠️ 同步 MASQUE DNS/路由托管规则失败，已保留原 config.json"
             _cm_err=1
         fi
     fi
