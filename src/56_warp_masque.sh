@@ -126,7 +126,7 @@ masque_ensure_deps() {
 masque_supports_nativetun() {
     [ -c /dev/net/tun ] || return 1
     command -v ip >/dev/null 2>&1 || return 1
-    ip tuntap help >/dev/null 2>&1 || return 1
+    ip tuntap list >/dev/null 2>&1 || return 1
     if [ -x "$MASQUE_BIN" ]; then
         "$MASQUE_BIN" nativetun --help >/dev/null 2>&1 || return 1
     fi
