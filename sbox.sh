@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.11"
+SCRIPT_VERSION="1.2.12"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -527,6 +527,50 @@ sb_strategy_value() {
     esac
 }
 
+# 按宿主机公网/默认路由协议栈选择直连 Google DoH 服务器（IP 字面量，无需 bootstrap）
+sbox_google_doh_server() {
+    if [ -n "${SBOX_DOH_SERVER_OVERRIDE:-}" ]; then
+        printf '%s\n' "$SBOX_DOH_SERVER_OVERRIDE"
+        return 0
+    fi
+    if [ -n "${IPV4:-}" ]; then
+        printf '8.8.8.8\n'
+        return 0
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        if [ -n "$(ip -4 route show default 2>/dev/null | head -n1)" ] || \
+           [ -n "$(ip -4 route show table main default 2>/dev/null | head -n1)" ]; then
+            printf '8.8.8.8\n'
+            return 0
+        fi
+        if [ -n "$(ip -6 route show default 2>/dev/null | head -n1)" ] || \
+           [ -n "$(ip -6 route show table main default 2>/dev/null | head -n1)" ]; then
+            printf '2001:4860:4860::8888\n'
+            return 0
+        fi
+    fi
+    if [ -n "${IPV6:-}" ]; then
+        printf '2001:4860:4860::8888\n'
+        return 0
+    fi
+    printf '8.8.8.8\n'
+}
+
+# 统一幂等对账 WARP/MASQUE 相关的 dns-warp 与 route.rules 托管规则（SSOT，兼容 python3 与 jq 双引擎）
+# 用法: json_reconcile_warp_rules <in_file> <out_file> [masque_arch] [doh_server]
+json_reconcile_warp_rules() {
+    _rec_in="$1"
+    _rec_out="$2"
+    _rec_arch="${3:-}"
+    _rec_doh="${4:-}"
+    if [ -z "$_rec_arch" ] && command -v warp_load_mode_env >/dev/null 2>&1; then
+        warp_load_mode_env
+        [ "$WARP_MODE" = "masque" ] && _rec_arch="$MASQUE_ARCH"
+    fi
+    [ -n "$_rec_doh" ] || _rec_doh=$(sbox_google_doh_server)
+    json_exec reconcile_warp "$_rec_in" "$_rec_out" "$_rec_doh" "$_rec_arch"
+}
+
 # 生成全新 sing-box 1.12+/1.14+ 无警告基础配置
 json_init_base_config() {
     _strat="$1"
@@ -585,6 +629,20 @@ json_exec() {
     _op="$1"
     shift
     detect_json_tool || { err "❌ 缺少 JSON 工具 (python3/jq)"; return 1; }
+
+    if [ "$_op" = "patch_strategy" ]; then
+        _ps_in="$1"
+        _ps_strat="$2"
+        _ps_out="$3"
+        _ps_mid="${_ps_out}.strat.$$"
+        json_exec _patch_strategy_only "$_ps_in" "$_ps_strat" "$_ps_mid" || { rm -f "$_ps_mid"; return 1; }
+        if json_reconcile_warp_rules "$_ps_mid" "$_ps_out"; then
+            rm -f "$_ps_mid"
+            return 0
+        fi
+        rm -f "$_ps_mid"
+        return 1
+    fi
 
     if [ "$JSON_ENGINE" = "python3" ]; then
         python3 - "$_op" "$@" <<'PY'
@@ -685,11 +743,73 @@ def row(idx, ib):
     fields = [str(idx), tag, proto, port, net, sec, wspath, cred, flow, sni, priv, sid, clients, obfs_pw]
     return "|".join(x.replace("|", "") for x in fields)
 
+def reconcile_warp_cfg(cfg, doh_server, masque_arch):
+    dns = cfg.setdefault("dns", {})
+    route = cfg.setdefault("route", {})
+    outbounds = cfg.get("outbounds") or []
+
+    # 1. 成对清理所有 sbox 托管项（dns-warp / 托管 resolve / 托管 quic / 托管 udp），保留用户自定义规则
+    servers = [s for s in (dns.get("servers") or []) if s.get("tag") != "dns-warp"]
+    rules = []
+    for r in (route.get("rules") or []):
+        rk = set(r.keys())
+        if r.get("action") == "resolve" and (
+            r.get("server") == "dns-warp"
+            or (not r.get("server") and rk.issubset({"action", "strategy"}))
+        ):
+            continue
+        if r.get("protocol") == "quic" and r.get("action") == "reject" and rk == {"protocol", "action"}:
+            continue
+        if r.get("network") == "udp" and r.get("action") == "reject" and rk == {"network", "action"}:
+            continue
+        if r.get("network") == "udp" and r.get("outbound") == "sbox-warp-2" and rk == {"network", "outbound"}:
+            continue
+        rules.append(r)
+
+    final_tag = route.get("final", "")
+    is_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and any(
+        ob.get("tag") == "sbox-warp-1" and ob.get("type") == "socks"
+        for ob in outbounds
+    )
+    has_backup = any(
+        ob.get("tag") == "sbox-warp-2" and ob.get("type") == "socks"
+        for ob in outbounds
+    )
+    arch = masque_arch or ("dual" if (is_masque and has_backup) else "")
+    sbs = dns.get("strategy") or (route.get("default_domain_resolver") or {}).get("strategy", "")
+
+    if is_masque:
+        managed_rules = []
+        if arch == "dual":
+            managed_rules.append({"protocol": "quic", "action": "reject"})
+        elif arch == "l4-socks":
+            managed_rules.append({"network": "udp", "action": "reject"})
+
+        if sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
+            servers.append({
+                "type": "https",
+                "tag": "dns-warp",
+                "server": doh_server or "8.8.8.8",
+            })
+            managed_rules.append({"action": "resolve", "server": "dns-warp", "strategy": sbs})
+
+        if arch == "dual" and has_backup:
+            managed_rules.append({"network": "udp", "outbound": "sbox-warp-2"})
+
+        if managed_rules:
+            sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
+            pos = sniff_idx + 1 if sniff_idx >= 0 else 0
+            rules[pos:pos] = managed_rules
+
+    dns["servers"] = servers
+    route["rules"] = rules
+    return cfg
+
 if op == "get_strategy":
     cfg = load(args[0])
     s = (cfg.get("dns") or {}).get("strategy") or ((cfg.get("route") or {}).get("default_domain_resolver") or {}).get("strategy", "")
     print(from_sb_strategy(s))
-elif op == "patch_strategy":
+elif op == "_patch_strategy_only":
     cfg = load(args[0])
     sbs = to_sb_strategy(args[1])
     dns = cfg.setdefault("dns", {})
@@ -702,43 +822,19 @@ elif op == "patch_strategy":
         ddr["strategy"] = sbs
     else:
         ddr.pop("strategy", None)
-
-    # 成对清理已有 dns-warp 与托管 resolve 规则
-    servers = [s for s in (dns.get("servers") or []) if s.get("tag") != "dns-warp"]
-    route = cfg.setdefault("route", {})
-    rules = [
-        r for r in (route.get("rules") or [])
-        if not (
-            r.get("action") == "resolve"
-            and (
-                r.get("server") == "dns-warp"
-                or (not r.get("server") and set(r.keys()).issubset({"action", "strategy"}))
-            )
-        )
-    ]
-
-    final_tag = route.get("final", "")
-    is_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and any(
-        ob.get("tag") == "sbox-warp-1" and ob.get("type") == "socks"
-        for ob in (cfg.get("outbounds") or [])
-    )
-    if is_masque and sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
-        servers.append({
-            "type": "https",
-            "tag": "dns-warp",
-            "server": "8.8.8.8",
-            "detour": final_tag,
-        })
-        resolve_rule = {"action": "resolve", "server": "dns-warp", "strategy": sbs}
-        sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
-        if sniff_idx >= 0:
-            rules.insert(sniff_idx + 1, resolve_rule)
-        else:
-            rules.insert(0, resolve_rule)
-
-    dns["servers"] = servers
-    route["rules"] = rules
     save(args[2], cfg)
+elif op == "reconcile_warp":
+    cfg = load(args[0])
+    doh = args[2] if len(args) > 2 else "8.8.8.8"
+    arch = args[3] if len(args) > 3 else ""
+    reconcile_warp_cfg(cfg, doh, arch)
+    save(args[1], cfg)
+elif op == "diff_warp_rules":
+    a = load(args[0])
+    b = load(args[1])
+    qa = {"dns": a.get("dns") or {}, "rules": (a.get("route") or {}).get("rules") or []}
+    qb = {"dns": b.get("dns") or {}, "rules": (b.get("route") or {}).get("rules") or []}
+    sys.exit(0 if qa == qb else 1)
 elif op == "list":
     cfg = load(args[0])
     for i, ib in enumerate(cfg.get("inbounds", [])):
@@ -906,42 +1002,75 @@ PY
               else "AsIs" end
             ' "$1"
             ;;
-        patch_strategy)
+        _patch_strategy_only)
             _sbs=$(sb_strategy_value "$2")
             jq --arg s "$_sbs" '
+              .dns = (.dns // {}) |
+              .route = (.route // {}) |
+              .route.default_domain_resolver = (.route.default_domain_resolver // {"server": "dns-local"}) |
               if $s != "" then
                 .dns.strategy = $s | .route.default_domain_resolver.strategy = $s
               else
                 del(.dns.strategy) | del(.route.default_domain_resolver.strategy)
               end
+            ' "$1" > "$3"
+            ;;
+        reconcile_warp)
+            _rw_doh="${3:-8.8.8.8}"
+            _rw_arch="${4:-}"
+            jq --arg doh "$_rw_doh" --arg arch "$_rw_arch" '
+              .dns = (.dns // {})
+              | .route = (.route // {})
               | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
               | .route.rules = ((.route.rules // []) | map(select(
-                  ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                  )) | not
+                  (
+                    ((.action // "") == "resolve" and (
+                      (.server // "") == "dns-warp" or
+                      ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
+                    ))
+                    or ((.protocol // "") == "quic" and (.action // "") == "reject" and ((keys - ["protocol", "action"]) | length) == 0 and (keys | length) == 2)
+                    or ((.network // "") == "udp" and (.action // "") == "reject" and ((keys - ["network", "action"]) | length) == 0 and (keys | length) == 2)
+                    or ((.network // "") == "udp" and (.outbound // "") == "sbox-warp-2" and ((keys - ["network", "outbound"]) | length) == 0 and (keys | length) == 2)
+                  ) | not
                 )))
               | (.route.final // "") as $final
               | (
                   ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
                   any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks")
                 ) as $is_masque
-              | if ($is_masque and ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
-                  .dns.servers += [{
-                    type: "https",
-                    tag: "dns-warp",
-                    server: "8.8.8.8",
-                    detour: $final
-                  }]
-                  | ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr
-                  | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                  | if $si >= 0 then
-                      .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-                    else
-                      .route.rules = ([$rr] + .route.rules)
-                    end
+              | any(.outbounds[]?; (.tag // "") == "sbox-warp-2" and (.type // "") == "socks") as $has_bak
+              | (if $arch != "" then $arch elif ($is_masque and $has_bak) then "dual" else "" end) as $eff_arch
+              | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s
+              | if $is_masque then
+                  (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then
+                    .dns.servers += [{
+                      type: "https",
+                      tag: "dns-warp",
+                      server: (if $doh != "" then $doh else "8.8.8.8" end)
+                    }]
+                  else . end)
+                  | (
+                      (if $eff_arch == "dual" then [{"protocol": "quic", "action": "reject"}]
+                       elif $eff_arch == "l4-socks" then [{"network": "udp", "action": "reject"}]
+                       else [] end)
+                      + (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then [{"action": "resolve", "server": "dns-warp", "strategy": $s}] else [] end)
+                      + (if ($eff_arch == "dual" and $has_bak) then [{"network": "udp", "outbound": "sbox-warp-2"}] else [] end)
+                    ) as $mr
+                  | if ($mr | length) > 0 then
+                      ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                      | if $si >= 0 then
+                          .route.rules = (.route.rules[:($si + 1)] + $mr + .route.rules[($si + 1):])
+                        else
+                          .route.rules = ($mr + .route.rules)
+                        end
+                    else . end
                 else . end
-            ' "$1" > "$3"
+            ' "$1" > "$2"
+            ;;
+        diff_warp_rules)
+            _da=$(jq -cS '{dns: (.dns // {}), rules: (.route.rules // [])}' "$1" 2>/dev/null || echo "A")
+            _db=$(jq -cS '{dns: (.dns // {}), rules: (.route.rules // [])}' "$2" 2>/dev/null || echo "B")
+            [ "$_da" = "$_db" ]
             ;;
         list)
             jq -r '
@@ -1863,39 +1992,38 @@ check_and_migrate_services() {
                 _cm_need_wd=1
             fi
 
-            # 2c. 检查 MASQUE dual 模式 config.json 中旧 urltest 参数 (interval=2m / tolerance=80)
+            # 2c. 检查 MASQUE dual 模式 config.json 中 sbox-warp-auto 是否已迁移为 selector 严格主备
             if [ "$MASQUE_ARCH" = "dual" ] && [ -f "$CONF_FILE" ]; then
-                _cm_ut_iv=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .interval // empty' "$CONF_FILE" 2>/dev/null || true)
-                _cm_ut_tol=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .tolerance // empty' "$CONF_FILE" 2>/dev/null || true)
-                if [ "$_cm_ut_iv" = "2m" ] || [ "$_cm_ut_tol" = "80" ]; then
-                    _cm_diffs="${_cm_diffs}  - MASQUE dual urltest: interval=${_cm_ut_iv:-未知}, tolerance=${_cm_ut_tol:-未知} -> 1m, 10\n"
+                _cm_ut_type=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .type // empty' "$CONF_FILE" 2>/dev/null || true)
+                _cm_ut_def=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .default // empty' "$CONF_FILE" 2>/dev/null || true)
+                if [ -n "$_cm_ut_type" ] && { [ "$_cm_ut_type" != "selector" ] || [ "$_cm_ut_def" != "sbox-warp-1" ]; }; then
+                    _cm_diffs="${_cm_diffs}  - MASQUE dual 出站组 sbox-warp-auto: ${_cm_ut_type} -> selector (严格主备, default=sbox-warp-1)\n"
                     _cm_need_ut=1
                 fi
             fi
 
-            # 2d. 检查 MASQUE 非默认 DNS 策略下的 dns-warp 与 resolve 规则一致性
-            if [ -f "$CONF_FILE" ]; then
-                _cm_dw_ok=$(jq -r '
-                    (.route.final // "") as $final |
-                    (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
-                    if (($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
-                        any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks") and
-                        ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only")) then
-                        (any(.dns.servers[]?; (.tag // "") == "dns-warp" and (.type // "") == "https" and (.server // "") == "8.8.8.8" and (.detour // "") == $final) and
-                         any(.route.rules[]?; (.action // "") == "resolve" and (.server // "") == "dns-warp" and (.strategy // "") == $s))
+            # 2d. 基于 SSOT 统一对账检查 MASQUE DNS (dns-warp) 与路由托管规则 (resolve / quic / udp) 一致性
+            _cm_dw_tmp=""
+            if [ -f "$CONF_FILE" ] && [ "$_cm_need_ut" -eq 0 ] && command -v json_reconcile_warp_rules >/dev/null 2>&1; then
+                _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
+                if json_reconcile_warp_rules "$CONF_FILE" "$_cm_dw_tmp" "$MASQUE_ARCH" >/dev/null 2>&1; then
+                    if ! json_exec diff_warp_rules "$CONF_FILE" "$_cm_dw_tmp" >/dev/null 2>&1; then
+                        _cm_diffs="${_cm_diffs}  - MASQUE DNS / 路由托管规则 (dns-warp/resolve/UDP-QUIC): 参数与当前规范不一致 -> 已对齐\n"
+                        _cm_need_dw=1
                     else
-                        true
-                    end
-                ' "$CONF_FILE" 2>/dev/null || echo "true")
-                if [ "$_cm_dw_ok" != "true" ]; then
-                    _cm_diffs="${_cm_diffs}  - MASQUE DNS 解析规则 (dns-warp/resolve): 缺失或参数不一致 -> 已修复\n"
-                    _cm_need_dw=1
+                        rm -f "$_cm_dw_tmp"
+                        _cm_dw_tmp=""
+                    fi
+                else
+                    rm -f "$_cm_dw_tmp"
+                    _cm_dw_tmp=""
                 fi
             fi
         fi
     fi
 
     if [ -z "$_cm_diffs" ]; then
+        [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
         info "✅ 服务模板已是最新，无需重启"
         return 0
     fi
@@ -1905,6 +2033,7 @@ check_and_migrate_services() {
     ask "是否立即同步服务模板并重启受影响的服务？[Y/n]: "
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
+            [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
             info "ℹ️ 已跳过服务模板同步"
             return 1
             ;;
@@ -1920,54 +2049,29 @@ check_and_migrate_services() {
         _openrc_install_logrotate || _cm_err=1
     fi
     if [ "$_cm_need_ut" -eq 1 ]; then
-        info "🔄 正在更新 config.json 中 MASQUE dual urltest 参数为 1m / 10..."
+        info "🔄 正在迁移 config.json 中 MASQUE dual 出站组为 selector 严格主备并同步托管规则..."
         _cm_ut_tmp="${CONF_DIR}/config.ut.mig.$$"
-        if jq '(.outbounds[] | select(.tag == "sbox-warp-auto")) |= (.interval = "1m" | .tolerance = 10)' "$CONF_FILE" > "$_cm_ut_tmp" 2>/dev/null \
+        if masque_build_singbox_config "$_cm_ut_tmp" >/dev/null 2>&1 \
             && "$CORE_BIN" check -c "$_cm_ut_tmp" >/dev/null 2>&1; then
             mv -f "$_cm_ut_tmp" "$CONF_FILE"
             chmod 600 "$CONF_FILE" 2>/dev/null || true
             _cm_need_sb_restart=1
         else
             rm -f "$_cm_ut_tmp"
-            warn "⚠️ 更新 dual urltest 参数失败，已保留原 config.json"
+            warn "⚠️ 迁移 MASQUE dual 出站组失败，已保留原 config.json"
             _cm_err=1
         fi
     fi
     if [ "$_cm_need_dw" -eq 1 ]; then
-        info "🔄 正在修复 MASQUE dns-warp 与 resolve 路由解析规则..."
-        _cm_dw_tmp="${CONF_DIR}/config.dw.mig.$$"
-        if jq '
-            (.route.final // "sbox-warp-auto") as $final |
-            (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s |
-            .dns = (.dns // {}) |
-            .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp"))) |
-            .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            ))) |
-            .dns.servers += [{
-                type: "https",
-                tag: "dns-warp",
-                server: "8.8.8.8",
-                detour: $final
-            }] |
-            ({"action": "resolve", "server": "dns-warp", "strategy": $s}) as $rr |
-            ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si |
-            if $si >= 0 then
-                .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-            else
-                .route.rules = ([$rr] + .route.rules)
-            end
-        ' "$CONF_FILE" > "$_cm_dw_tmp" 2>/dev/null \
+        info "🔄 正在同步 MASQUE DNS 与路由托管规则 (dns-warp/resolve/UDP-QUIC)..."
+        if [ -n "${_cm_dw_tmp:-}" ] && [ -s "$_cm_dw_tmp" ] \
             && "$CORE_BIN" check -c "$_cm_dw_tmp" >/dev/null 2>&1; then
             mv -f "$_cm_dw_tmp" "$CONF_FILE"
             chmod 600 "$CONF_FILE" 2>/dev/null || true
             _cm_need_sb_restart=1
         else
-            rm -f "$_cm_dw_tmp"
-            warn "⚠️ 修复 MASQUE dns-warp/resolve 规则失败，已保留原 config.json"
+            [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+            warn "⚠️ 同步 MASQUE DNS/路由托管规则失败，已保留原 config.json"
             _cm_err=1
         fi
     fi
@@ -3596,6 +3700,7 @@ warp_query_active_lane() {
 warp_clash_api_get() {
     [ -f "$CONF_FILE" ] || return 1
     _wc_path="$1"
+    _wc_timeout="${2:-1}"
     _wc_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
     [ -n "$_wc_ctrl" ] || return 1
     case "$_wc_ctrl" in
@@ -3605,19 +3710,55 @@ warp_clash_api_get() {
     esac
     _wc_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
     if [ -n "$_wc_secret" ]; then
-        curl -fsS --connect-timeout 1 --max-time 1 \
+        curl -fsS --connect-timeout 1 --max-time "$_wc_timeout" \
             -H "Authorization: Bearer ${_wc_secret}" \
             "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
     else
-        curl -fsS --connect-timeout 1 --max-time 1 \
+        curl -fsS --connect-timeout 1 --max-time "$_wc_timeout" \
             "http://${_wc_ctrl}${_wc_path}" 2>/dev/null
     fi
 }
 
+# 幂等切换 Clash API selector 代理组（先读 .now，不一致才发 PUT）
+warp_clash_api_select() {
+    _ws_group="${1:-sbox-warp-auto}"
+    _ws_target="$2"
+    [ -n "$_ws_target" ] && [ -f "$CONF_FILE" ] || return 1
+    _ws_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_ws_ctrl" ] || return 1
+    case "$_ws_ctrl" in
+        :*) _ws_ctrl="127.0.0.1${_ws_ctrl}" ;;
+        0.0.0.0:*) _ws_ctrl="127.0.0.1:${_ws_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _ws_ctrl="127.0.0.1:${_ws_ctrl#\[::\]:}" ;;
+    esac
+    _ws_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    _ws_cur=$(warp_clash_api_get "/proxies/${_ws_group}" 2 | jq -r '.now // empty' 2>/dev/null || true)
+    [ "$_ws_cur" = "$_ws_target" ] && return 0
+    if [ -n "$_ws_secret" ]; then
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ws_secret}" \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ws_target}\"}" \
+            "http://${_ws_ctrl}/proxies/${_ws_group}" >/dev/null 2>&1
+    else
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ws_target}\"}" \
+            "http://${_ws_ctrl}/proxies/${_ws_group}" >/dev/null 2>&1
+    fi
+}
+
 warp_query_outbound_delay() {
-    _wd_resp=$(warp_clash_api_get "/proxies/${1}") || return 1
+    _wd_resp=$(warp_clash_api_get "/proxies/${1}" 1) || return 1
     [ -n "$_wd_resp" ] || return 1
     _wd_ms=$(printf '%s' "$_wd_resp" | jq -r '[.history[]?.delay // empty] | map(select(type == "number" and . > 0)) | last // empty' 2>/dev/null || true)
+    if [ -z "$_wd_ms" ] || [ "$_wd_ms" = "0" ]; then
+        # selector 模式下无 urltest 自动测速历史，按需触发一次轻量单次测速（同时填充 history 缓存）
+        _wd_probe=$(warp_clash_api_get "/proxies/${1}/delay?timeout=2000&url=https://www.cloudflare.com/cdn-cgi/trace" 3 || true)
+        if [ -n "$_wd_probe" ]; then
+            _wd_ms=$(printf '%s' "$_wd_probe" | jq -r '.delay // empty' 2>/dev/null || true)
+        fi
+    fi
     case "$_wd_ms" in
         ''|*[!0-9]*) return 0 ;;
         0) return 0 ;;
@@ -3807,6 +3948,7 @@ warp_build_install_config() {
         _warp_ctrl="127.0.0.1:$(warp_pick_local_port)"
         [ -n "$_warp_secret" ] || _warp_secret=$(warp_gen_secret)
     fi
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --slurpfile accounts "$WARP_FILE" --arg ctrl "$_warp_ctrl" --arg secret "$_warp_secret" '
         .outbounds = ((.outbounds // []) | map(select(
             (.tag // "") != "sbox-warp-auto" and
@@ -3830,21 +3972,19 @@ warp_build_install_config() {
         }]
         | .route = (.route // {})
         | .route.final = "sbox-warp-auto"
-        | .dns = (.dns // {})
-        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-        | .route.rules = ((.route.rules // []) | map(select(
-            ((.action // "") == "resolve" and (
-                (.server // "") == "dns-warp" or
-                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-            )) | not
-        )))
         | .experimental = (.experimental // {})
         | .experimental.clash_api = ((.experimental.clash_api // {}) + (
             if (.experimental.clash_api.external_controller // "") == "" then
                 { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
             else {} end
         ))
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp" ""; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_enable_clash_api() {
@@ -3875,6 +4015,7 @@ warp_enable_clash_api() {
 warp_build_restore_config() {
     _warp_tmp="$1"
     _warp_previous=$(warp_fallback_target)
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --arg previous "$_warp_previous" '
         .outbounds = ((.outbounds // []) | map(select(
             (.tag // "") != "sbox-warp-auto" and
@@ -3882,16 +4023,14 @@ warp_build_restore_config() {
             (.tag // "") != "sbox-warp-2" and
             (.tag // "") != "sbox-warp-3"
         )))
-        | .dns = (.dns // {})
-        | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-        | .route.rules = ((.route.rules // []) | map(select(
-            ((.action // "") == "resolve" and (
-                (.server // "") == "dns-warp" or
-                ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-            )) | not
-        )))
         | if .route.final == "sbox-warp-auto" then .route.final = $previous else . end
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp" ""; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_is_paused() {
@@ -3950,20 +4089,17 @@ warp_fallback_streak() {
 warp_build_route_final_config() {
     _warp_tmp="$1"
     _warp_final_tag="$2"
+    _warp_mid="${_warp_tmp}.mid.$$"
     jq --arg final "$_warp_final_tag" '
         .route = (.route // {})
         | .route.final = $final
-        | if ($final != "sbox-warp-auto" and $final != "sbox-warp-1") then
-            .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-          else . end
-    ' "$CONF_FILE" > "$_warp_tmp"
+    ' "$CONF_FILE" > "$_warp_mid" || { rm -f "$_warp_mid"; return 1; }
+    if json_reconcile_warp_rules "$_warp_mid" "$_warp_tmp"; then
+        rm -f "$_warp_mid"
+        return 0
+    fi
+    rm -f "$_warp_mid"
+    return 1
 }
 
 warp_switch_route_final() {
@@ -4975,7 +5111,7 @@ WARP_MODE_ENV="${WARP_DIR}/mode.env"
 MASQUE_BIN="/usr/local/bin/usque"
 MASQUE_WATCHDOG_BIN="/usr/local/bin/sbox-usque-watchdog"
 MASQUE_WATCHDOG_SVC="sbox-usque-watchdog"
-MASQUE_WATCHDOG_VER="1"
+MASQUE_WATCHDOG_VER="2"
 MASQUE_CONF_MAIN="${WARP_DIR}/masque-primary.json"
 MASQUE_CONF_BACKUP="${WARP_DIR}/masque-backup.json"
 MASQUE_BASE_PORT="40000"
@@ -5381,10 +5517,11 @@ masque_write_watchdog_script() {
     cat > "$MASQUE_WATCHDOG_BIN" <<EOF
 #!/bin/sh
 # SBOX_WATCHDOG_VER=${MASQUE_WATCHDOG_VER}
-# sbox WARP MASQUE 轻量防假死守护（仅做进程自愈，不触碰 sing-box 路由与账号注册）
+# sbox WARP MASQUE 轻量防假死与主备切换守护（仅做进程自愈与 selector 幂等切备/回切，不触碰账号注册）
 
 MODE_ENV="${WARP_MODE_ENV}"
 PAUSE_FLAG="${WARP_PAUSE_FLAG}"
+CONF_FILE="${CONF_FILE}"
 EOF
     cat >> "$MASQUE_WATCHDOG_BIN" <<'EOF'
 TRACE_URL="https://www.cloudflare.com/cdn-cgi/trace"
@@ -5422,6 +5559,44 @@ _restart_svc() {
     esac
 }
 
+# 动态读取 config.json 的 Clash API 地址与 secret，幂等切换 sbox-warp-auto（先读 .now，不一致才 PUT）
+_clash_ensure_target() {
+    _ct_target="$1"
+    [ -n "$_ct_target" ] && [ -f "$CONF_FILE" ] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    _ct_ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+    [ -n "$_ct_ctrl" ] || return 0
+    case "$_ct_ctrl" in
+        :*) _ct_ctrl="127.0.0.1${_ct_ctrl}" ;;
+        0.0.0.0:*) _ct_ctrl="127.0.0.1:${_ct_ctrl#0.0.0.0:}" ;;
+        \[::\]:*) _ct_ctrl="127.0.0.1:${_ct_ctrl#\[::\]:}" ;;
+    esac
+    _ct_secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+    if [ -n "$_ct_secret" ]; then
+        _ct_resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ct_secret}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+    else
+        _ct_resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+    fi
+    [ -n "$_ct_resp" ] || return 0
+    _ct_now=$(printf '%s' "$_ct_resp" | jq -r '.now // empty' 2>/dev/null || true)
+    [ "$_ct_now" = "$_ct_target" ] && return 0
+    if [ -n "$_ct_secret" ]; then
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Authorization: Bearer ${_ct_secret}" \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ct_target}\"}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+    else
+        curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+            -H "Content-Type: application/json" \
+            -d "{\"name\":\"${_ct_target}\"}" \
+            "http://${_ct_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+    fi
+}
+
 _next_cooldown() {
     case "$1" in
         0)    echo 300 ;;
@@ -5441,22 +5616,31 @@ sleep 15
 
 while true; do
     if [ "$WARP_MODE" != "masque" ] || [ -f "$PAUSE_FLAG" ]; then
-        sleep 60
+        sleep 30
         continue
     fi
 
     now=$(date +%s 2>/dev/null || echo 0)
 
-    # 1. 主路每 60s 巡检一次
+    # 1. 主路每 30s 巡检一次（故障 30s 内切备，连败 6 次 = 3 分钟且经防误杀后重启）
     if _probe_socks "$MASQUE_PORT_MAIN"; then
         main_fail=0
         main_cd=0
         main_next_ts=0
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            _clash_ensure_target "sbox-warp-1"
+        fi
     else
         main_fail=$((main_fail + 1))
-        if [ "$main_fail" -ge 3 ] && [ "$now" -ge "$main_next_ts" ]; then
+        bak_ok=0
+        if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+            bak_ok=1
+            # 每轮幂等切备：即便故障期间 sing-box 重启重置 selector，30s 内也会自动补切
+            _clash_ensure_target "sbox-warp-2"
+        fi
+        if [ "$main_fail" -ge 6 ] && [ "$now" -ge "$main_next_ts" ]; then
             net_ok=0
-            if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+            if [ "$bak_ok" -eq 1 ]; then
                 net_ok=1
             elif _probe_direct; then
                 net_ok=1
@@ -5469,8 +5653,8 @@ while true; do
         fi
     fi
 
-    # 2. 备路每 10 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
-    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 10)) -eq 0 ]; then
+    # 2. 备路每 20 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
+    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 20)) -eq 0 ]; then
         if _probe_socks "$MASQUE_PORT_BACKUP"; then
             bak_cd=0
             bak_next_ts=0
@@ -5502,7 +5686,7 @@ while true; do
 
     tick=$((tick + 1))
     [ "$tick" -ge 1000000 ] && tick=0
-    sleep 60
+    sleep 30
 done
 EOF
     chmod +x "$MASQUE_WATCHDOG_BIN"
@@ -5758,6 +5942,7 @@ masque_build_singbox_config() {
         [ -n "$_mq_secret" ] || _mq_secret=$(warp_gen_secret)
     fi
 
+    _mq_mid="${_mq_tmp}.mid.$$"
     if [ "$MASQUE_ARCH" = "dual" ]; then
         jq --argjson p1 "$MASQUE_PORT_MAIN" --argjson p2 "$MASQUE_PORT_BACKUP" \
            --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
@@ -5782,48 +5967,21 @@ masque_build_singbox_config() {
                     version: "5"
                 },
                 {
-                    type: "urltest",
+                    type: "selector",
                     tag: "sbox-warp-auto",
                     outbounds: ["sbox-warp-1", "sbox-warp-2"],
-                    url: "https://www.cloudflare.com/cdn-cgi/trace",
-                    interval: "1m",
-                    tolerance: 10,
-                    idle_timeout: "15m"
+                    default: "sbox-warp-1"
                 }
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
-            | .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
-            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
-                .dns.servers += [{
-                    type: "https",
-                    tag: "dns-warp",
-                    server: "8.8.8.8",
-                    detour: "sbox-warp-auto"
-                }]
-                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
-                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                | if $si >= 0 then
-                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-                  else
-                    .route.rules = ([$rr] + .route.rules)
-                  end
-              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
                     { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
                 else {} end
             ))
-        ' "$CONF_FILE" > "$_mq_tmp"
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
     else
         jq --argjson p1 "$MASQUE_PORT_MAIN" \
            --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
@@ -5852,38 +6010,20 @@ masque_build_singbox_config() {
             ]
             | .route = (.route // {})
             | .route.final = "sbox-warp-auto"
-            | .dns = (.dns // {})
-            | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
-            | .route.rules = ((.route.rules // []) | map(select(
-                ((.action // "") == "resolve" and (
-                    (.server // "") == "dns-warp" or
-                    ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
-                )) | not
-            )))
-            | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $strat
-            | if ($strat == "prefer_ipv6" or $strat == "ipv6_only" or $strat == "ipv4_only") then
-                .dns.servers += [{
-                    type: "https",
-                    tag: "dns-warp",
-                    server: "8.8.8.8",
-                    detour: "sbox-warp-auto"
-                }]
-                | ({"action": "resolve", "server": "dns-warp", "strategy": $strat}) as $rr
-                | ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                | if $si >= 0 then
-                    .route.rules = (.route.rules[:($si + 1)] + [$rr] + .route.rules[($si + 1):])
-                  else
-                    .route.rules = ([$rr] + .route.rules)
-                  end
-              else . end
             | .experimental = (.experimental // {})
             | .experimental.clash_api = ((.experimental.clash_api // {}) + (
                 if (.experimental.clash_api.external_controller // "") == "" then
                     { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
                 else {} end
             ))
-        ' "$CONF_FILE" > "$_mq_tmp"
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
     fi
+    if json_reconcile_warp_rules "$_mq_mid" "$_mq_tmp" "$MASQUE_ARCH"; then
+        rm -f "$_mq_mid"
+        return 0
+    fi
+    rm -f "$_mq_mid"
+    return 1
 }
 
 # 输出格式: "<v4_ip>|<v6_ip>|<warp_state>"
@@ -6021,13 +6161,21 @@ masque_show_channel_summary() {
 
     _mq_delay1=""
     _mq_delay2=""
-    _mq_api_ok=0
     if command -v warp_query_outbound_delay >/dev/null 2>&1; then
-        if _mq_delay1=$(warp_query_outbound_delay "sbox-warp-1" 2>/dev/null); then
-            _mq_api_ok=1
-        fi
-        if [ "$_mq_api_ok" -eq 1 ] && [ "$MASQUE_ARCH" = "dual" ]; then
-            _mq_delay2=$(warp_query_outbound_delay "sbox-warp-2" 2>/dev/null || true)
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            _mq_dtmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-d.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-d.%s' "$$")
+            mkdir -p "$_mq_dtmp" 2>/dev/null || true
+            (warp_query_outbound_delay "sbox-warp-1" > "${_mq_dtmp}/d1" 2>/dev/null || true) &
+            _mq_dp1=$!
+            (warp_query_outbound_delay "sbox-warp-2" > "${_mq_dtmp}/d2" 2>/dev/null || true) &
+            _mq_dp2=$!
+            wait "$_mq_dp1" 2>/dev/null || true
+            wait "$_mq_dp2" 2>/dev/null || true
+            _mq_delay1=$(cat "${_mq_dtmp}/d1" 2>/dev/null || true)
+            _mq_delay2=$(cat "${_mq_dtmp}/d2" 2>/dev/null || true)
+            rm -rf "$_mq_dtmp"
+        else
+            _mq_delay1=$(warp_query_outbound_delay "sbox-warp-1" 2>/dev/null || true)
         fi
     fi
 
@@ -6252,7 +6400,9 @@ masque_restart_one_svc() {
 
 masque_refresh_one_nolock() {
     _mq_role="$1"
+    _mq_keep_backup="${2:-0}"
     warp_load_mode_env
+    _mq_did_failover=0
     if [ "$_mq_role" = "backup" ]; then
         _mq_svc="sbox-usque-backup"
         _mq_port="$MASQUE_PORT_BACKUP"
@@ -6261,6 +6411,9 @@ masque_refresh_one_nolock() {
         _mq_svc="sbox-usque"
         _mq_port="$MASQUE_PORT_MAIN"
         _mq_lbl="主路(:${MASQUE_PORT_MAIN})"
+        if [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
+            warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 && _mq_did_failover=1 || true
+        fi
     fi
 
     _mq_old_res=$(masque_probe_port "$_mq_port")
@@ -6274,6 +6427,9 @@ masque_refresh_one_nolock() {
     if ! masque_wait_tunnel_ready "$_mq_port"; then
         warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
         return 1
+    fi
+    if [ "$_mq_role" != "backup" ] && [ "$_mq_did_failover" = "1" ] && [ "$_mq_keep_backup" != "1" ]; then
+        warp_clash_api_select "sbox-warp-auto" "sbox-warp-1" >/dev/null 2>&1 || true
     fi
     rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
     _mq_new_res=$(masque_probe_port "$_mq_port")
@@ -6662,24 +6818,36 @@ yt_guard_refresh_and_verify_channel() {
         mq_main|mq_backup)
             _yt_role="main"
             _yt_port="$MASQUE_PORT_MAIN"
+            _yt_keep_bak="0"
             if [ "$_yt_ch" = "mq_backup" ]; then
                 _yt_role="backup"
                 _yt_port="$MASQUE_PORT_BACKUP"
+            elif [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+                _yt_keep_bak="1"
+                command -v warp_clash_api_select >/dev/null 2>&1 && \
+                    warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 || true
             fi
             _yt_try=1
+            _yt_healed=0
             while [ "$_yt_try" -le "$_yt_max_tries" ]; do
                 warp_log "YouTube 403 自愈: ${_yt_label} 开始第 ${_yt_try}/${_yt_max_tries} 次重启换 IP"
-                if masque_refresh_one_nolock "$_yt_role"; then
+                if masque_refresh_one_nolock "$_yt_role" "$_yt_keep_bak"; then
                     _yt_recheck=$(yt_guard_probe_masque_port "$_yt_port" "$_yt_aaaa")
                     if [ "$_yt_recheck" != "403" ] && ! yt_guard_is_transient_code "$_yt_recheck"; then
                         warp_log "YouTube 403 自愈成功: ${_yt_label} 复测状态码=${_yt_recheck}"
-                        return 0
+                        _yt_healed=1
+                        break
                     fi
                     warp_log "YouTube 403 自愈复测: ${_yt_label} 第 ${_yt_try} 次重启后状态码=${_yt_recheck}"
                 fi
                 _yt_try=$((_yt_try + 1))
                 [ "$_yt_try" -le "$_yt_max_tries" ] && sleep 2
             done
+            if [ "$_yt_role" = "main" ] && [ "$_yt_keep_bak" = "1" ] && [ "$_yt_healed" = "1" ]; then
+                command -v warp_clash_api_select >/dev/null 2>&1 && \
+                    warp_clash_api_select "sbox-warp-auto" "sbox-warp-1" >/dev/null 2>&1 || true
+            fi
+            [ "$_yt_healed" = "1" ] && return 0
             return 1
             ;;
         *) return 1 ;;
@@ -7230,40 +7398,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBmRjFsdEo0ZjgrM2JrK0xr
-bFRnM1hnIDE0CklRWTQzcDZvbUQ0NGVCMVlxVWo3czNwQjFaVmlncU9MQkJOMUpy
-Vkd4Tm8KLS0tIHFCbWRrSGtFTUNCZytud3Y3T3RsMXBvUHcwN0ZOL0xNZnVTb1p6
-MSt1ZEkKeTpt53DXepEEdwoBYeLl2OxNxkWFZRCH4ZhQLkdvM6yKxNb/Ci7CFyLK
-Rfx7SgHSyiGblx7creHr+Diq0/iksp8Xz9b+ECNlStcwzKJAJGuClX8B+v7eOoV/
-KDDQ/sq0QxUcrcjwdqJ/cywDJUIdXZfCMC4W6oB12LT5bWqP6ysrz4S28VUdV1ec
-t0NydmBCW2/1PD42KB4UxIQhxZvXxtcqAkAeuz9zO04KPhVdQaVXSeKOLmViel9e
-i1uY61PmrkLsCvQRA/kojPcD7FzCcqnGRPznDkZnt5L3s2RhBiu8K8VwtKVJvAAs
-NtnlNiQlMlB/PbvU3h49WBwR0ee6uOHKbrWkHFcq5OxWiE/iRbEVaAYAe/gh10rh
-aGSQV5ZtmhuD0+uOf3Zi4b9k+FBkwwCl3ADfFkBedU+OQpPH6nLqhIRJv5lZ287V
-VusdDYEwSsbw2Q0MEfkpbDvEU8y98KmCCBFDRPJm7B03fylEYEyqXX4zLXWyNw6x
-qARuK/MDU9r2oEK0h2N2t44uys+CJPYxzh60Ri/ILMNe7pn25/T/pybdWAw/X7y+
-VNShxIpiTxPA7ABkA46MzFEFFKnnjsSbOF0/5G057ZjxREWqT7eDLK4+32WFOIrk
-G+k6MvN5DBelbmPV0zgKKccjWmGmtnKwLEWF3u3nSFEHcdrLnXuQZPdesqGfiCFd
-ANHuQbnhTAWI/1DqlgKJ4rHm0g30CZY9R4iZExGi2vKesBe5z+v1Qxeg1siezvHa
-U+z9NOZ+HE1t0sAvh8xwr2acg4dNinOvTsLc78bLMZm0N8+Ktt0dW6neyNjXLHNa
-oh+YjuEghbjC+JexJ7gP6bMVpb4spe7m9qcQjfspseKpBHNiderOgX1eVcXta5eE
-UzdPh6CZ/DG4l/YepiAGvxVvBvbciw4dpJick1C9+sd1UkR/bMqJPlYgV7NK1eDG
-Pu9YEUPiLFLMH82hNRQW3WnQT1Hyh+TnPnPhl75howbEWVqQzvBTHMs5/l2UR0ML
-76R793Zi1EIoWRyTJgPm7MFJ5sEe9uKqZu9mjKf0H9e79HMTSR7Ngb8PwB6B8AaA
-YuKlavUbv4T0qE25KQkj+Pt2t14MR8UjmKzWZW5uI7zvzKk0KsIjW5N6MmMH+0D8
-p74Z1worFfcnWT/eXJXW3aR/wuRTQ+VYCjmdKFlBQOPufmJFYc5BGT/6ogwAGj1/
-eCO2b0Hr7V4GTIdJGB2U1k+pOT3cZMiI7rVFcYNA3u8JWj0Y3oVTyboqT0v/i+ka
-N9OxxksmMD5h2oYmrvatv2SB3IIbIJk0qfu23cYe0hqsdsJQ9YCmn93bDvHCd7IC
-dgLtJ0UWo1dDeqN/j7JHxIv6khYGNY4rFvHCdrw7l64FDFVcbNQj3iNQMOfxQKYK
-jWhQGX/2QD/llD0lJ2Sl21DiWitbLLGMSv1y8RqF9nX3lrtfEp1UC7T/UTcnjQza
-fVUDdKoXZa6jf07ToNKYrkaLHMmFQqB1MBZHav80dDa3aQD/cT/QtHX4uoebH5Ae
-TYJjArCE9P/r7pj1WVDokDfC7SwPja93rTEJfMOLNpXbWqDQXn01+V5v9A+6OFo2
-1xXfTyZGsCydB9Spl4LY3ifiHAIRMZPErNy5KRk2tKgejZ4RylQK2UKpzWz8U2kY
-akNTc+yGb+yz0vLXYKV950xvG9jq1SBgZOA/f9CKZec8u6UBlYOa7GqWgqsqbe7x
-C/fZI3dc+ZV2riUq4PWWLZgQvaJyJ2i0XMfx5sSpFQJW/evHR6POeZj92d6ZWJdK
-XdCW1FQKKo0JHMRZjMGhWmXWCiLDSRP/87XHsFaqonRa5j5qMNMilZoYtrV94Lou
-38dsuMKtIZ1fPzbk1MWr74lCc7oMqNowrfKQ/sjtY05u19BZCOa3sjfkLZ4M+VEe
-L9TxM/Q429ArtNCN24lt+5XWzWyP
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBicnFuSUpySkNnMlA2NjJo
+ZEUyZ2dnIDE0CjQ5SXRhOXJnUzk3MmdReWx5T3g1S1BrbTlKdVNLbE01UXVKV05X
+WHlRdE0KLS0tIFhqRXdDREk0YWJCejZESC9PRWxCNDQ4M0pEbEtxYjhHNzVLTWx2
+NzZpK00KOc2OhQBX+JzaUBXGSmcQ3o9Et+emfTiO2QSjqwOkDHXL/tmHPEJIdJ0i
+YHVdQZn5U+cGVeerlpm5D2/CrTt2/mIzXsOEwuTa4OdyVinBe3PYyalsYgXNDrJU
+xeNF9v29kUX5Biuaj93x7oAfeOXc7oXMgtVZ4xIDt/Xs+D2oHnUN/jP7rQqmD1EN
+gxRUp5L6bMDhf1ni09a09fVduknHL4nodWwPekbFTtz2m+JmgiGAilwUD1C+gHmJ
+PtBaZe05YwSh7cBGrBgaQU9vC1IM+Vj15R7G08g1bCqepPV42CsadBQ7+WG2mnFS
+pnB9APxBg5/KrduZ9MxoNRPhQ0ab3YxGKajfYoyh3GEFvNv1Beip2hZlft7RU7v3
+J3GyzckLeU83jZQDw+cNES+SkiHKrQhfQ9Vaf1hZWGxe+9kktQnMakP+Oaw29GKm
+1QUtzs8oBVH/hmI+Kftl8UmG4is5qXllHxYo1lntZi/Fy2xqDqbI/XIIg2kWDbbb
+rq0TQpt0biMh+tm1TEg1Jq0QzzDRm21jKuy5jqZWSOJvPjoR5bveAhiPr7H4xV7D
+klRQL3OMKVcwCW7/FH6fydN0iCY030qp+cG5T7fnQwYEos8v6YLXvXqY//LV0JE1
+hSV/8zVuSJ0usOgibAH8WHZuZ0SvFyiV38N7RGH0rJw2FjH7Z0yeWUUCexfoMCxd
+ZwOA9Z5tjGnY+8mJhUWVFKL3aAsk+xXfsgv7p3rZIyMaAjkpcl93igXkVsOYnT5v
+d90LSF1iBBjVh99htvdS5IM4Rb6t3t1xqh1kVDq43+x1s/pHOW6jd5v+QqR04Xan
+jRguh4EZRvNSMFjn/oNZVld3Ri1M5TVvqPyTLLRiLu9RpFN9P8FvwMeY7oDoaaQK
+vyzeFA8ta1+A8jarI5Ib/gaMatn+c/NsxVfHZADFAP7A5GVuyra7q8IjdWZmhYfd
+FcLM8kgMvUUv+Z1PbnmIKiws2Sz6PXtmQ04TBDxt1Kz12qeNpzAE0QCAmZrRwKrS
+FVQMKLhq3Z6cnIQs/4pp/RMg8aiVNwFTl9aaccCiIfLZOmG3dknoFhwYLr0OWhpU
+vVw3SJDcWnTKVYB/jLSIuUFdqJ3Jh65etM7OPbKFnz6rWKG2QByjJr+lnT0jUFVS
+AQkwGy7y8xxhg6dyLqES6vmT5MYAA1I00vwqmctGIeY/K3Ivgvqb72aw8/1HvvU5
+n/tjKvO5ApSGFh7C6Cc5KQB0G/ieDUkLeLdHx7ZeHI4zJlV2K9vkyFA0K/uOnRMj
+e1oDGZQ3QGUsof2wlAskELInTzzWTXLyXdGHWlgMNzjXofJPQidvwAZG6Ml41y+y
+cRrlDY7s5Qnd9Dy6aRlyYY7C5ETKf/UoV6nBWVjKg2luy5bfaxEtapYnbN+VdwrI
+woD/m897LtqZjIV6YKn2Ylu81ct6hTIIgpLdWS7qLD4roXHvBbYKJHE1Kna5uAfm
+vRcc16MLIsD1cvbplFU5Z8reMeLQFWoOK8VHEW7pjlJ/7ncjzSVRQNkElOGHujiO
+etihbRtroGvmZ4TqXuM8vyxRNdeNVn4y2rhGK46A9X6VFpw8QVugDRcAZjeEeLHa
+3zOrah2dswT6m4xHUMJn++2ouulAWYnjAX+6FWWWSzDhNkSkZbCG40Aa32IO41xi
+uAcQtbgupcB0vrQ/h4BCpSZJSzteXfkKcJLPzRyXhsGfmZebPb408WTuPAJ9uDqn
+3FoEKz58uoqEIMYrmLpOYvqUr6DIzoHgj+vD1defOvPBqgAtylo+CJ2juOCbpPkn
+TREAezy2deL7wRyaQbxk8MxkvQ4WD86Q3B6Nz0wxyS/fgiNEuUSGNRDkRVfmDDJp
+gJw8PWLvVL6QhSpbQ3zLTevCWkYBKvYln1baB6prTpmbfTbDzslYKJG62+ekOX7J
+4gwSy+oscOLhso4oax1uUlzQaz2K
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
