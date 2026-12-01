@@ -269,23 +269,26 @@ def reconcile_warp_cfg(cfg, doh_server, masque_arch):
         rules.append(r)
 
     final_tag = route.get("final", "")
-    is_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and any(
-        ob.get("tag") == "sbox-warp-1" and ob.get("type") == "socks"
-        for ob in outbounds
+    ob1 = next((ob for ob in outbounds if ob.get("tag") == "sbox-warp-1"), {})
+    is_socks_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and ob1.get("type") == "socks"
+    is_tun_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and (
+        ob1.get("type") == "direct" and str(ob1.get("bind_interface") or "").startswith("sboxmq")
     )
+    is_masque = is_socks_masque or is_tun_masque
     has_backup = any(
         ob.get("tag") == "sbox-warp-2" and ob.get("type") == "socks"
         for ob in outbounds
     )
-    arch = masque_arch or ("dual" if (is_masque and has_backup) else "")
+    arch = masque_arch or ("dual" if (is_socks_masque and has_backup) else "")
     sbs = dns.get("strategy") or (route.get("default_domain_resolver") or {}).get("strategy", "")
 
     if is_masque:
         managed_rules = []
-        if arch == "dual":
-            managed_rules.append({"protocol": "quic", "action": "reject"})
-        elif arch == "l4-socks":
-            managed_rules.append({"network": "udp", "action": "reject"})
+        if is_socks_masque:
+            if arch == "dual":
+                managed_rules.append({"protocol": "quic", "action": "reject"})
+            elif arch == "l4-socks":
+                managed_rules.append({"network": "udp", "action": "reject"})
 
         if sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
             servers.append({
@@ -295,7 +298,7 @@ def reconcile_warp_cfg(cfg, doh_server, masque_arch):
             })
             managed_rules.append({"action": "resolve", "server": "dns-warp", "strategy": sbs})
 
-        if arch == "dual" and has_backup:
+        if is_socks_masque and arch == "dual" and has_backup:
             managed_rules.append({"network": "udp", "outbound": "sbox-warp-2"})
 
         if managed_rules:
@@ -539,9 +542,14 @@ PY
               | (
                   ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
                   any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks")
-                ) as $is_masque
+                ) as $is_socks_masque
+              | (
+                  ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                  any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "direct" and ((.bind_interface // "") | startswith("sboxmq")))
+                ) as $is_tun_masque
+              | ($is_socks_masque or $is_tun_masque) as $is_masque
               | any(.outbounds[]?; (.tag // "") == "sbox-warp-2" and (.type // "") == "socks") as $has_bak
-              | (if $arch != "" then $arch elif ($is_masque and $has_bak) then "dual" else "" end) as $eff_arch
+              | (if $arch != "" then $arch elif ($is_socks_masque and $has_bak) then "dual" else "" end) as $eff_arch
               | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s
               | if $is_masque then
                   (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then
@@ -552,11 +560,11 @@ PY
                     }]
                   else . end)
                   | (
-                      (if $eff_arch == "dual" then [{"protocol": "quic", "action": "reject"}]
-                       elif $eff_arch == "l4-socks" then [{"network": "udp", "action": "reject"}]
+                      (if ($is_socks_masque and $eff_arch == "dual") then [{"protocol": "quic", "action": "reject"}]
+                       elif ($is_socks_masque and $eff_arch == "l4-socks") then [{"network": "udp", "action": "reject"}]
                        else [] end)
                       + (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then [{"action": "resolve", "server": "dns-warp", "strategy": $s}] else [] end)
-                      + (if ($eff_arch == "dual" and $has_bak) then [{"network": "udp", "outbound": "sbox-warp-2"}] else [] end)
+                      + (if ($is_socks_masque and $eff_arch == "dual" and $has_bak) then [{"network": "udp", "outbound": "sbox-warp-2"}] else [] end)
                     ) as $mr
                   | if ($mr | length) > 0 then
                       ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si

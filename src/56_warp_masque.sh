@@ -4,26 +4,53 @@
 
 WARP_MODE_ENV="${WARP_DIR}/mode.env"
 MASQUE_BIN="/usr/local/bin/usque"
+MASQUE_HOOK_BIN="/usr/local/bin/sbox-usque-hook"
 MASQUE_WATCHDOG_BIN="/usr/local/bin/sbox-usque-watchdog"
 MASQUE_WATCHDOG_SVC="sbox-usque-watchdog"
-MASQUE_WATCHDOG_VER="2"
+MASQUE_WATCHDOG_VER="3"
 MASQUE_CONF_MAIN="${WARP_DIR}/masque-primary.json"
 MASQUE_CONF_BACKUP="${WARP_DIR}/masque-backup.json"
 MASQUE_BASE_PORT="40000"
+MASQUE_TUN_IFACE_MAIN="sboxmq1"
+MASQUE_TUN_IFACE_BACKUP="sboxmq2"
+MASQUE_TUN_TABLE_MAIN="52201"
+MASQUE_TUN_TABLE_BACKUP="52202"
 MASQUE_TRACE_V4="https://1.1.1.1/cdn-cgi/trace"
 MASQUE_TRACE_V6="https://[2606:4700:4700::1111]/cdn-cgi/trace"
 
 WARP_MODE="wg"
 MASQUE_ARCH="dual"
+MASQUE_TUN_BAK_PROTO="h3"
 MASQUE_PORT_MAIN="40000"
 MASQUE_PORT_BACKUP="40001"
 MASQUE_EXIT_CACHE_AT=0
 MASQUE_EXIT_CACHE_MAIN=""
 MASQUE_EXIT_CACHE_BACKUP=""
 
+masque_is_tun_arch() {
+    case "${1:-$MASQUE_ARCH}" in
+        nativetun|nativetun-dual) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+masque_is_dual_arch() {
+    case "${1:-$MASQUE_ARCH}" in
+        dual|nativetun-dual) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+masque_has_ipv4_default_route() {
+    command -v ip >/dev/null 2>&1 || return 1
+    [ -n "$(ip -4 route show default 2>/dev/null | head -n1)" ] || \
+        [ -n "$(ip -4 route show table main default 2>/dev/null | head -n1)" ]
+}
+
 warp_load_mode_env() {
     WARP_MODE="wg"
     MASQUE_ARCH="dual"
+    MASQUE_TUN_BAK_PROTO="h3"
     MASQUE_PORT_MAIN="40000"
     MASQUE_PORT_BACKUP="40001"
     if [ -f "$WARP_MODE_ENV" ]; then
@@ -35,8 +62,12 @@ warp_load_mode_env() {
         *) WARP_MODE="wg" ;;
     esac
     case "$MASQUE_ARCH" in
-        dual|l4-socks|socks|socks-http2) ;;
+        nativetun-dual|nativetun|dual|l4-socks|socks|socks-http2) ;;
         *) MASQUE_ARCH="dual" ;;
+    esac
+    case "$MASQUE_TUN_BAK_PROTO" in
+        h3|http2) ;;
+        *) MASQUE_TUN_BAK_PROTO="h3" ;;
     esac
     case "$MASQUE_PORT_MAIN" in ''|*[!0-9]*) MASQUE_PORT_MAIN="40000" ;; esac
     case "$MASQUE_PORT_BACKUP" in ''|*[!0-9]*) MASQUE_PORT_BACKUP="40001" ;; esac
@@ -49,6 +80,7 @@ warp_save_mode_env() {
     cat > "$_mq_tmp" <<EOF
 WARP_MODE="${WARP_MODE}"
 MASQUE_ARCH="${MASQUE_ARCH}"
+MASQUE_TUN_BAK_PROTO="${MASQUE_TUN_BAK_PROTO}"
 MASQUE_PORT_MAIN="${MASQUE_PORT_MAIN}"
 MASQUE_PORT_BACKUP="${MASQUE_PORT_BACKUP}"
 EOF
@@ -58,6 +90,12 @@ EOF
 
 masque_arch_label() {
     case "$1" in
+        nativetun-dual)
+            _mq_bp="H3"
+            [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _mq_bp="H2"
+            printf '双路 nativetun (sboxmq1 H3 + sboxmq2 %s, 原生TCP+UDP)' "$_mq_bp"
+            ;;
+        nativetun)   printf '单路 nativetun (sboxmq1 H3, 原生TCP+UDP, ~14MB)' ;;
         dual)        printf '双路异构热备 (l4-socks主 + socks--http2备, 主路仅TCP)' ;;
         l4-socks)    printf '单路 l4-socks (UDP 443, 仅TCP, 最低开销)' ;;
         socks)       printf '单路 socks (UDP 443, 完整TCP+UDP)' ;;
@@ -82,6 +120,26 @@ masque_ensure_deps() {
             return 1
             ;;
     esac
+}
+
+# 检测宿主机是否具备 nativetun 能力：/dev/net/tun + 完整 iproute2 (ip tuntap) + ip rule 权限 + usque nativetun
+masque_supports_nativetun() {
+    [ -c /dev/net/tun ] || return 1
+    command -v ip >/dev/null 2>&1 || return 1
+    ip tuntap help >/dev/null 2>&1 || return 1
+    if [ -x "$MASQUE_BIN" ]; then
+        "$MASQUE_BIN" nativetun --help >/dev/null 2>&1 || return 1
+    fi
+    # 轻量 ip rule 权限试探（在空闲 pref 上添加并立即清理，防止部分 LXC 禁止策略路由）
+    _mq_test_pref=10999
+    _mq_rules=$(ip -4 rule show 2>/dev/null || true)
+    while printf '%s\n' "$_mq_rules" | grep -q "^${_mq_test_pref}:"; do
+        _mq_test_pref=$((_mq_test_pref - 1))
+        [ "$_mq_test_pref" -lt 10900 ] && return 1
+    done
+    ip -4 rule add pref "$_mq_test_pref" oif lo table 52299 >/dev/null 2>&1 || return 1
+    ip -4 rule del pref "$_mq_test_pref" oif lo table 52299 >/dev/null 2>&1 || true
+    return 0
 }
 
 masque_detect_arch() {
@@ -224,7 +282,7 @@ masque_calc_mem_tier() {
     if [ "$_mq_mem" -le 192 ]; then
         case "$_mq_role" in
             dual-main)   printf '34MiB|100|42M|54M\n' ;;
-            dual-backup) printf '16MiB|50|24M|34M\n' ;;
+            dual-backup) printf '20MiB|50|28M|40M\n' ;;
             *)           printf '40MiB|100|48M|64M\n' ;;
         esac
     elif [ "$_mq_mem" -le 384 ]; then
@@ -290,10 +348,166 @@ masque_ensure_configs() {
     if [ ! -s "$MASQUE_CONF_MAIN" ]; then
         masque_register_config "$MASQUE_CONF_MAIN" || return 1
     fi
-    if [ "$_mq_arch" = "dual" ] && [ ! -s "$MASQUE_CONF_BACKUP" ]; then
+    if masque_is_dual_arch "$_mq_arch" && [ ! -s "$MASQUE_CONF_BACKUP" ]; then
         masque_register_config "$MASQUE_CONF_BACKUP" || return 1
     fi
     return 0
+}
+
+masque_tun_iface_for_slot() {
+    case "$1" in
+        2|backup) printf '%s\n' "$MASQUE_TUN_IFACE_BACKUP" ;;
+        *)        printf '%s\n' "$MASQUE_TUN_IFACE_MAIN" ;;
+    esac
+}
+
+masque_tun_table_for_slot() {
+    case "$1" in
+        2|backup) printf '%s\n' "$MASQUE_TUN_TABLE_BACKUP" ;;
+        *)        printf '%s\n' "$MASQUE_TUN_TABLE_MAIN" ;;
+    esac
+}
+
+masque_tun_conf_for_slot() {
+    case "$1" in
+        2|backup) printf '%s\n' "$MASQUE_CONF_BACKUP" ;;
+        *)        printf '%s\n' "$MASQUE_CONF_MAIN" ;;
+    esac
+}
+
+# 幂等创建/修复单路持久化 TUN 网卡与 oif 独立策略路由表（供 start_pre 与 --on-connect 无参钩子调用）
+masque_tun_apply_slot() {
+    _mq_slot="${1:-1}"
+    _mq_iface=$(masque_tun_iface_for_slot "$_mq_slot")
+    _mq_table=$(masque_tun_table_for_slot "$_mq_slot")
+    _mq_conf=$(masque_tun_conf_for_slot "$_mq_slot")
+    [ -s "$_mq_conf" ] || { err "❌ 缺少 MASQUE 配置文件: $_mq_conf"; return 1; }
+
+    _mq_v4=$(jq -r '.ipv4 // .v4 // empty' "$_mq_conf" 2>/dev/null | head -n1 || true)
+    _mq_v6=$(jq -r '.ipv6 // .v6 // empty' "$_mq_conf" 2>/dev/null | head -n1 || true)
+    _mq_v4="${_mq_v4%%/*}"
+    _mq_v6="${_mq_v6%%/*}"
+    [ -n "$_mq_v4" ] || _mq_v4="172.16.0.2"
+
+    _mq_v4_routes=$(ip -4 route show table "$_mq_table" 2>/dev/null || true)
+    if [ -n "$_mq_v4_routes" ] && ! printf '%s\n' "$_mq_v4_routes" | grep -q "^default dev ${_mq_iface}"; then
+        err "❌ 路由表 $_mq_table 已被占用，拒绝覆盖现有路由"
+        return 1
+    fi
+    _mq_v6_routes=$(ip -6 route show table "$_mq_table" 2>/dev/null || true)
+    if [ -n "$_mq_v6_routes" ] && ! printf '%s\n' "$_mq_v6_routes" | grep -q "^default dev ${_mq_iface}"; then
+        err "❌ IPv6 路由表 $_mq_table 已被占用，拒绝覆盖现有路由"
+        return 1
+    fi
+
+    if ! ip link show dev "$_mq_iface" >/dev/null 2>&1; then
+        ip tuntap add dev "$_mq_iface" mode tun || {
+            err "❌ 无法创建持久化 TUN 网卡 $_mq_iface"
+            return 1
+        }
+    fi
+    if command -v sysctl >/dev/null 2>&1; then
+        sysctl -w "net.ipv4.conf.${_mq_iface}.rp_filter=2" >/dev/null 2>&1 || true
+    fi
+    ip -4 address replace "${_mq_v4}/32" dev "$_mq_iface" || return 1
+    ip link set mtu 1280 up dev "$_mq_iface" || return 1
+    ip -4 route replace default dev "$_mq_iface" table "$_mq_table" || return 1
+    warp_add_policy_rule 4 "$_mq_iface" "$_mq_table" || return 1
+
+    if [ -n "$_mq_v6" ]; then
+        if ip -6 address replace "${_mq_v6}/128" dev "$_mq_iface" 2>/dev/null; then
+            ip -6 route replace default dev "$_mq_iface" table "$_mq_table" || return 1
+            warp_add_policy_rule 6 "$_mq_iface" "$_mq_table" || return 1
+        fi
+    fi
+    return 0
+}
+
+masque_tun_cleanup_slot() {
+    _mq_slot="${1:-1}"
+    _mq_iface=$(masque_tun_iface_for_slot "$_mq_slot")
+    _mq_table=$(masque_tun_table_for_slot "$_mq_slot")
+    command -v ip >/dev/null 2>&1 || return 0
+    while ip -4 rule del oif "$_mq_iface" table "$_mq_table" 2>/dev/null; do :; done
+    while ip -6 rule del oif "$_mq_iface" table "$_mq_table" 2>/dev/null; do :; done
+    ip -4 route flush table "$_mq_table" 2>/dev/null || true
+    ip -6 route flush table "$_mq_table" 2>/dev/null || true
+    ip link set dev "$_mq_iface" down 2>/dev/null || true
+    ip link del dev "$_mq_iface" 2>/dev/null || true
+}
+
+masque_tun_cleanup_all() {
+    masque_tun_cleanup_slot 1
+    masque_tun_cleanup_slot 2
+}
+
+masque_write_hook_script() {
+    cat > "$MASQUE_HOOK_BIN" <<EOF
+#!/bin/sh
+# sbox WARP MASQUE nativetun 事件钩子：connect 路由对账 / disconnect 毫秒级秒切备路（严禁阻塞与慢探测，始终 exit 0）
+
+MODE_ENV="${WARP_MODE_ENV}"
+CONF_FILE="${CONF_FILE}"
+EOF
+    cat >> "$MASQUE_HOOK_BIN" <<'EOF'
+_evt="${USQUE_EVENT:-connect}"
+_iface="${USQUE_IFACE:-}"
+
+case "$_evt" in
+    disconnect)
+        [ "$_iface" = "sboxmq1" ] || exit 0
+        [ -d /sys/class/net/sboxmq2 ] || exit 0
+        MASQUE_ARCH=""
+        [ -f "$MODE_ENV" ] && . "$MODE_ENV" 2>/dev/null || true
+        [ "$MASQUE_ARCH" = "nativetun-dual" ] || exit 0
+        [ -f "$CONF_FILE" ] || exit 0
+        command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || exit 0
+
+        _ctrl=$(jq -r '.experimental.clash_api.external_controller // empty' "$CONF_FILE" 2>/dev/null || true)
+        [ -n "$_ctrl" ] || exit 0
+        case "$_ctrl" in
+            :*) _ctrl="127.0.0.1${_ctrl}" ;;
+            0.0.0.0:*) _ctrl="127.0.0.1:${_ctrl#0.0.0.0:}" ;;
+            \[::\]:*) _ctrl="127.0.0.1:${_ctrl#\[::\]:}" ;;
+        esac
+        _secret=$(jq -r '.experimental.clash_api.secret // empty' "$CONF_FILE" 2>/dev/null || true)
+        if [ -n "$_secret" ]; then
+            _resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+                -H "Authorization: Bearer ${_secret}" \
+                "http://${_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+        else
+            _resp=$(curl -fsS --connect-timeout 1 --max-time 2 \
+                "http://${_ctrl}/proxies/sbox-warp-auto" 2>/dev/null || true)
+        fi
+        _now=$(printf '%s' "$_resp" | jq -r '.now // empty' 2>/dev/null || true)
+        [ "$_now" = "sbox-warp-2" ] && exit 0
+        if [ -n "$_secret" ]; then
+            curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+                -H "Authorization: Bearer ${_secret}" \
+                -H "Content-Type: application/json" \
+                -d '{"name":"sbox-warp-2"}' \
+                "http://${_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+        else
+            curl -fsS -X PUT --connect-timeout 1 --max-time 2 \
+                -H "Content-Type: application/json" \
+                -d '{"name":"sbox-warp-2"}' \
+                "http://${_ctrl}/proxies/sbox-warp-auto" >/dev/null 2>&1 || true
+        fi
+        exit 0
+        ;;
+    ""|connect)
+        case "$_iface" in
+            sboxmq1) /usr/local/bin/sbox warp mq-tun-up 1 >/dev/null 2>&1 || true ;;
+            sboxmq2) /usr/local/bin/sbox warp mq-tun-up 2 >/dev/null 2>&1 || true ;;
+        esac
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+    chmod +x "$MASQUE_HOOK_BIN"
 }
 
 masque_exec_args_for_role() {
@@ -302,10 +516,24 @@ masque_exec_args_for_role() {
     _mq_port="$3"
     case "$_mq_role" in
         backup)
-            printf '%s -c %s socks --http2 -b 127.0.0.1 -p %s\n' "$MASQUE_BIN" "$MASQUE_CONF_BACKUP" "$_mq_port"
+            case "$_mq_arch" in
+                nativetun-dual)
+                    _mq_h2=""
+                    [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && masque_has_ipv4_default_route && _mq_h2=" --http2"
+                    printf '%s -c %s nativetun --interface-name %s --persist --always-reconnect --no-iproute2 --keepalive-period 30s%s --on-connect %s --on-disconnect %s\n' \
+                        "$MASQUE_BIN" "$MASQUE_CONF_BACKUP" "$MASQUE_TUN_IFACE_BACKUP" "$_mq_h2" "$MASQUE_HOOK_BIN" "$MASQUE_HOOK_BIN"
+                    ;;
+                *)
+                    printf '%s -c %s socks --http2 -b 127.0.0.1 -p %s\n' "$MASQUE_BIN" "$MASQUE_CONF_BACKUP" "$_mq_port"
+                    ;;
+            esac
             ;;
         *)
             case "$_mq_arch" in
+                nativetun|nativetun-dual)
+                    printf '%s -c %s nativetun --interface-name %s --persist --always-reconnect --no-iproute2 --keepalive-period 30s --on-connect %s --on-disconnect %s\n' \
+                        "$MASQUE_BIN" "$MASQUE_CONF_MAIN" "$MASQUE_TUN_IFACE_MAIN" "$MASQUE_HOOK_BIN" "$MASQUE_HOOK_BIN"
+                    ;;
                 dual|l4-socks)
                     printf '%s -c %s l4-socks -b 127.0.0.1 -p %s\n' "$MASQUE_BIN" "$MASQUE_CONF_MAIN" "$_mq_port"
                     ;;
@@ -325,10 +553,13 @@ masque_write_one_systemd() {
     _mq_desc="$2"
     _mq_exec="$3"
     _mq_tier="$4"
+    _mq_pre="${5:-}"
     _mq_gomem=$(printf '%s' "$_mq_tier" | cut -d'|' -f1)
     _mq_gogc=$(printf '%s' "$_mq_tier" | cut -d'|' -f2)
     _mq_mhigh=$(printf '%s' "$_mq_tier" | cut -d'|' -f3)
     _mq_mmax=$(printf '%s' "$_mq_tier" | cut -d'|' -f4)
+    _mq_pre_line=""
+    [ -n "$_mq_pre" ] && _mq_pre_line="ExecStartPre=${_mq_pre}"
 
     cat > "/etc/systemd/system/${_mq_svc}.service" <<EOF
 [Unit]
@@ -342,6 +573,7 @@ Type=simple
 User=root
 Environment="GOMEMLIMIT=${_mq_gomem}"
 Environment="GOGC=${_mq_gogc}"
+${_mq_pre_line}
 ExecStart=${_mq_exec}
 Restart=always
 RestartSec=3
@@ -357,6 +589,10 @@ NoNewPrivileges=true
 [Install]
 WantedBy=multi-user.target
 EOF
+    if [ -z "$_mq_pre_line" ]; then
+        sed '/^[[:space:]]*$/d' "/etc/systemd/system/${_mq_svc}.service" > "/etc/systemd/system/${_mq_svc}.service.clean" && \
+            mv -f "/etc/systemd/system/${_mq_svc}.service.clean" "/etc/systemd/system/${_mq_svc}.service"
+    fi
 }
 
 masque_write_one_openrc() {
@@ -366,6 +602,7 @@ masque_write_one_openrc() {
     _mq_subargs="$4"
     _mq_gomem="$5"
     _mq_gogc="$6"
+    _mq_pre="${7:-}"
 
     cat > "/etc/init.d/${_mq_svc}" <<EOF
 #!/sbin/openrc-run
@@ -387,6 +624,14 @@ depend() {
     before sing-box
 }
 EOF
+    if [ -n "$_mq_pre" ]; then
+        cat >> "/etc/init.d/${_mq_svc}" <<EOF
+
+start_pre() {
+    ${_mq_pre}
+}
+EOF
+    fi
     chmod +x "/etc/init.d/${_mq_svc}"
 }
 
@@ -396,10 +641,24 @@ masque_openrc_subargs() {
     _mq_port="$3"
     case "$_mq_role" in
         backup)
-            printf 'socks --http2 -b 127.0.0.1 -p %s\n' "$_mq_port"
+            case "$_mq_arch" in
+                nativetun-dual)
+                    _mq_h2=""
+                    [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && masque_has_ipv4_default_route && _mq_h2=" --http2"
+                    printf 'nativetun --interface-name %s --persist --always-reconnect --no-iproute2 --keepalive-period 30s%s --on-connect %s --on-disconnect %s\n' \
+                        "$MASQUE_TUN_IFACE_BACKUP" "$_mq_h2" "$MASQUE_HOOK_BIN" "$MASQUE_HOOK_BIN"
+                    ;;
+                *)
+                    printf 'socks --http2 -b 127.0.0.1 -p %s\n' "$_mq_port"
+                    ;;
+            esac
             ;;
         *)
             case "$_mq_arch" in
+                nativetun|nativetun-dual)
+                    printf 'nativetun --interface-name %s --persist --always-reconnect --no-iproute2 --keepalive-period 30s --on-connect %s --on-disconnect %s\n' \
+                        "$MASQUE_TUN_IFACE_MAIN" "$MASQUE_HOOK_BIN" "$MASQUE_HOOK_BIN"
+                    ;;
                 dual|l4-socks) printf 'l4-socks -b 127.0.0.1 -p %s\n' "$_mq_port" ;;
                 socks)         printf 'socks -b 127.0.0.1 -p %s\n' "$_mq_port" ;;
                 socks-http2)   printf 'socks --http2 -b 127.0.0.1 -p %s\n' "$_mq_port" ;;
@@ -412,11 +671,13 @@ masque_write_watchdog_script() {
     cat > "$MASQUE_WATCHDOG_BIN" <<EOF
 #!/bin/sh
 # SBOX_WATCHDOG_VER=${MASQUE_WATCHDOG_VER}
-# sbox WARP MASQUE 轻量防假死与主备切换守护（仅做进程自愈与 selector 幂等切备/回切，不触碰账号注册）
+# sbox WARP MASQUE 轻量防假死与主备切换守护（支持 socks 与 nativetun，做进程自愈与 selector 幂等切备/回切）
 
 MODE_ENV="${WARP_MODE_ENV}"
 PAUSE_FLAG="${WARP_PAUSE_FLAG}"
 CONF_FILE="${CONF_FILE}"
+TUN_IFACE_MAIN="${MASQUE_TUN_IFACE_MAIN}"
+TUN_IFACE_BACKUP="${MASQUE_TUN_IFACE_BACKUP}"
 EOF
     cat >> "$MASQUE_WATCHDOG_BIN" <<'EOF'
 TRACE_URL="https://www.cloudflare.com/cdn-cgi/trace"
@@ -439,8 +700,30 @@ else
     exit 0
 fi
 
-_probe_socks() {
-    curl -fsS --socks5-hostname "127.0.0.1:${1}" --connect-timeout 3 --max-time 6 -o /dev/null "$TRACE_URL" >/dev/null 2>&1
+_is_tun_arch() {
+    case "$MASQUE_ARCH" in
+        nativetun|nativetun-dual) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_is_dual_arch() {
+    case "$MASQUE_ARCH" in
+        dual|nativetun-dual) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_probe_lane() {
+    if _is_tun_arch; then
+        _pl_if="$TUN_IFACE_MAIN"
+        [ "$1" = "backup" ] && _pl_if="$TUN_IFACE_BACKUP"
+        curl -fsS --interface "$_pl_if" --connect-timeout 3 --max-time 6 -o /dev/null "$TRACE_URL" >/dev/null 2>&1
+    else
+        _pl_p="$MASQUE_PORT_MAIN"
+        [ "$1" = "backup" ] && _pl_p="$MASQUE_PORT_BACKUP"
+        curl -fsS --socks5-hostname "127.0.0.1:${_pl_p}" --connect-timeout 3 --max-time 6 -o /dev/null "$TRACE_URL" >/dev/null 2>&1
+    fi
 }
 
 _probe_direct() {
@@ -518,17 +801,17 @@ while true; do
     now=$(date +%s 2>/dev/null || echo 0)
 
     # 1. 主路每 30s 巡检一次（故障 30s 内切备，连败 6 次 = 3 分钟且经防误杀后重启）
-    if _probe_socks "$MASQUE_PORT_MAIN"; then
+    if _probe_lane "main"; then
         main_fail=0
         main_cd=0
         main_next_ts=0
-        if [ "$MASQUE_ARCH" = "dual" ]; then
+        if _is_dual_arch; then
             _clash_ensure_target "sbox-warp-1"
         fi
     else
         main_fail=$((main_fail + 1))
         bak_ok=0
-        if [ "$MASQUE_ARCH" = "dual" ] && _probe_socks "$MASQUE_PORT_BACKUP"; then
+        if _is_dual_arch && _probe_lane "backup"; then
             bak_ok=1
             # 每轮幂等切备：即便故障期间 sing-box 重启重置 selector，30s 内也会自动补切
             _clash_ensure_target "sbox-warp-2"
@@ -548,25 +831,25 @@ while true; do
         fi
     fi
 
-    # 2. 备路每 20 轮（约 10 分钟）低频巡检一次（仅 dual 模式）
-    if [ "$MASQUE_ARCH" = "dual" ] && [ $((tick % 20)) -eq 0 ]; then
-        if _probe_socks "$MASQUE_PORT_BACKUP"; then
+    # 2. 备路每 20 轮（约 10 分钟）低频巡检一次（仅双路模式）
+    if _is_dual_arch && [ $((tick % 20)) -eq 0 ]; then
+        if _probe_lane "backup"; then
             bak_cd=0
             bak_next_ts=0
         else
             # 单次失败不直接重启也不等下一轮 10 分钟：原地间隔 5s 补探 2 次确认
             sleep 5
-            if _probe_socks "$MASQUE_PORT_BACKUP"; then
+            if _probe_lane "backup"; then
                 bak_cd=0
                 bak_next_ts=0
             else
                 sleep 5
-                if _probe_socks "$MASQUE_PORT_BACKUP"; then
+                if _probe_lane "backup"; then
                     bak_cd=0
                     bak_next_ts=0
                 elif [ "$now" -ge "$bak_next_ts" ]; then
                     net_ok=0
-                    if _probe_socks "$MASQUE_PORT_MAIN" || _probe_direct; then
+                    if _probe_lane "main" || _probe_direct; then
                         net_ok=1
                     fi
                     if [ "$net_ok" -eq 1 ]; then
@@ -589,7 +872,7 @@ EOF
 
 masque_write_watchdog_service() {
     _wd_after="sbox-usque.service"
-    [ "$MASQUE_ARCH" = "dual" ] && _wd_after="sbox-usque.service sbox-usque-backup.service"
+    masque_is_dual_arch && _wd_after="sbox-usque.service sbox-usque-backup.service"
     case "$INIT" in
         systemd)
             cat > "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service" <<EOF
@@ -641,7 +924,7 @@ EOF
 
 masque_install_services() {
     warp_load_mode_env
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         _mq_tier_main=$(masque_calc_mem_tier "dual-main")
         _mq_tier_bak=$(masque_calc_mem_tier "dual-backup")
     else
@@ -651,15 +934,23 @@ masque_install_services() {
 
     _mq_exec_main=$(masque_exec_args_for_role "main" "$MASQUE_ARCH" "$MASQUE_PORT_MAIN")
     _mq_exec_bak=""
-    [ "$MASQUE_ARCH" = "dual" ] && _mq_exec_bak=$(masque_exec_args_for_role "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
+    masque_is_dual_arch && _mq_exec_bak=$(masque_exec_args_for_role "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
+
+    _mq_pre_main=""
+    _mq_pre_bak=""
+    if masque_is_tun_arch; then
+        masque_write_hook_script || return 1
+        _mq_pre_main="/usr/local/bin/sbox warp mq-tun-up 1"
+        [ "$MASQUE_ARCH" = "nativetun-dual" ] && _mq_pre_bak="/usr/local/bin/sbox warp mq-tun-up 2"
+    fi
 
     masque_write_watchdog_script || return 1
 
     case "$INIT" in
         systemd)
-            masque_write_one_systemd "sbox-usque" "sbox WARP MASQUE primary (usque)" "$_mq_exec_main" "$_mq_tier_main"
-            if [ "$MASQUE_ARCH" = "dual" ]; then
-                masque_write_one_systemd "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$_mq_exec_bak" "$_mq_tier_bak"
+            masque_write_one_systemd "sbox-usque" "sbox WARP MASQUE primary (usque)" "$_mq_exec_main" "$_mq_tier_main" "$_mq_pre_main"
+            if masque_is_dual_arch; then
+                masque_write_one_systemd "sbox-usque-backup" "sbox WARP MASQUE backup (usque)" "$_mq_exec_bak" "$_mq_tier_bak" "$_mq_pre_bak"
                 _mq_wants="sbox-usque.service sbox-usque-backup.service"
             else
                 if [ -f /etc/systemd/system/sbox-usque-backup.service ]; then
@@ -677,7 +968,7 @@ After=${_mq_wants}
 EOF
             systemctl daemon-reload
             systemctl enable sbox-usque.service >/dev/null 2>&1 || return 1
-            [ "$MASQUE_ARCH" = "dual" ] && { systemctl enable sbox-usque-backup.service >/dev/null 2>&1 || return 1; }
+            masque_is_dual_arch && { systemctl enable sbox-usque-backup.service >/dev/null 2>&1 || return 1; }
             systemctl enable "${MASQUE_WATCHDOG_SVC}.service" >/dev/null 2>&1 || true
             return 0
             ;;
@@ -685,13 +976,13 @@ EOF
             _mq_gomem_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f1)
             _mq_gogc_main=$(printf '%s' "$_mq_tier_main" | cut -d'|' -f2)
             _mq_sub_main=$(masque_openrc_subargs "main" "$MASQUE_ARCH" "$MASQUE_PORT_MAIN")
-            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main" "$_mq_gogc_main"
+            masque_write_one_openrc "sbox-usque" "sbox WARP MASQUE primary (usque)" "$MASQUE_CONF_MAIN" "$_mq_sub_main" "$_mq_gomem_main" "$_mq_gogc_main" "$_mq_pre_main"
             rc-update add sbox-usque default >/dev/null 2>&1 || true
-            if [ "$MASQUE_ARCH" = "dual" ]; then
+            if masque_is_dual_arch; then
                 _mq_gomem_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f1)
                 _mq_gogc_bak=$(printf '%s' "$_mq_tier_bak" | cut -d'|' -f2)
                 _mq_sub_bak=$(masque_openrc_subargs "backup" "$MASQUE_ARCH" "$MASQUE_PORT_BACKUP")
-                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup http2 (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak" "$_mq_gogc_bak"
+                masque_write_one_openrc "sbox-usque-backup" "sbox WARP MASQUE backup (usque)" "$MASQUE_CONF_BACKUP" "$_mq_sub_bak" "$_mq_gomem_bak" "$_mq_gogc_bak" "$_mq_pre_bak"
                 rc-update add sbox-usque-backup default >/dev/null 2>&1 || true
             else
                 if [ -f /etc/init.d/sbox-usque-backup ]; then
@@ -718,7 +1009,7 @@ masque_service_action() {
         systemd)
             if [ "$_mq_act" = "restart" ] || [ "$_mq_act" = "start" ]; then
                 systemctl "$_mq_act" sbox-usque.service || return 1
-                if [ "$MASQUE_ARCH" = "dual" ]; then
+                if masque_is_dual_arch; then
                     systemctl "$_mq_act" sbox-usque-backup.service || return 1
                 fi
                 [ -f "/etc/systemd/system/${MASQUE_WATCHDOG_SVC}.service" ] && \
@@ -732,7 +1023,7 @@ masque_service_action() {
         openrc)
             if [ "$_mq_act" = "restart" ] || [ "$_mq_act" = "start" ]; then
                 rc-service sbox-usque "$_mq_act" || return 1
-                if [ "$MASQUE_ARCH" = "dual" ]; then
+                if masque_is_dual_arch; then
                     rc-service sbox-usque-backup "$_mq_act" || return 1
                 fi
                 [ -f "/etc/init.d/${MASQUE_WATCHDOG_SVC}" ] && \
@@ -797,7 +1088,8 @@ masque_remove_services() {
             fi
             ;;
     esac
-    rm -f "$MASQUE_WATCHDOG_BIN"
+    rm -f "$MASQUE_WATCHDOG_BIN" "$MASQUE_HOOK_BIN"
+    masque_tun_cleanup_all
 }
 
 masque_service_state() {
@@ -838,7 +1130,75 @@ masque_build_singbox_config() {
     fi
 
     _mq_mid="${_mq_tmp}.mid.$$"
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if [ "$MASQUE_ARCH" = "nativetun-dual" ]; then
+        jq --arg if1 "$MASQUE_TUN_IFACE_MAIN" --arg if2 "$MASQUE_TUN_IFACE_BACKUP" \
+           --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
+            .outbounds = ((.outbounds // []) | map(select(
+                (.tag // "") != "sbox-warp-auto" and
+                (.tag // "") != "sbox-warp-1" and
+                (.tag // "") != "sbox-warp-2" and
+                (.tag // "") != "sbox-warp-3"
+            ))) + [
+                {
+                    type: "direct",
+                    tag: "sbox-warp-1",
+                    bind_interface: $if1
+                },
+                {
+                    type: "direct",
+                    tag: "sbox-warp-2",
+                    bind_interface: $if2
+                },
+                {
+                    type: "selector",
+                    tag: "sbox-warp-auto",
+                    outbounds: ["sbox-warp-1", "sbox-warp-2"],
+                    default: "sbox-warp-1"
+                }
+            ]
+            | .route = (.route // {})
+            | .route.final = "sbox-warp-auto"
+            | .experimental = (.experimental // {})
+            | .experimental.clash_api = ((.experimental.clash_api // {}) + (
+                if (.experimental.clash_api.external_controller // "") == "" then
+                    { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
+                else {} end
+            ))
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
+    elif [ "$MASQUE_ARCH" = "nativetun" ]; then
+        jq --arg if1 "$MASQUE_TUN_IFACE_MAIN" \
+           --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
+            .outbounds = ((.outbounds // []) | map(select(
+                (.tag // "") != "sbox-warp-auto" and
+                (.tag // "") != "sbox-warp-1" and
+                (.tag // "") != "sbox-warp-2" and
+                (.tag // "") != "sbox-warp-3"
+            ))) + [
+                {
+                    type: "direct",
+                    tag: "sbox-warp-1",
+                    bind_interface: $if1
+                },
+                {
+                    type: "urltest",
+                    tag: "sbox-warp-auto",
+                    outbounds: ["sbox-warp-1"],
+                    url: "https://www.cloudflare.com/cdn-cgi/trace",
+                    interval: "3m",
+                    tolerance: 50,
+                    idle_timeout: "30m"
+                }
+            ]
+            | .route = (.route // {})
+            | .route.final = "sbox-warp-auto"
+            | .experimental = (.experimental // {})
+            | .experimental.clash_api = ((.experimental.clash_api // {}) + (
+                if (.experimental.clash_api.external_controller // "") == "" then
+                    { external_controller: $ctrl } + (if $secret != "" then { secret: $secret } else {} end)
+                else {} end
+            ))
+        ' "$CONF_FILE" > "$_mq_mid" || { rm -f "$_mq_mid"; return 1; }
+    elif [ "$MASQUE_ARCH" = "dual" ]; then
         jq --argjson p1 "$MASQUE_PORT_MAIN" --argjson p2 "$MASQUE_PORT_BACKUP" \
            --arg ctrl "$_mq_ctrl" --arg secret "$_mq_secret" '
             .outbounds = ((.outbounds // []) | map(select(
@@ -926,10 +1286,20 @@ masque_probe_port() {
     _mq_p="$1"
     _mq_ptmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-p.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-p.%s' "$$")
     mkdir -p "$_mq_ptmp" 2>/dev/null || true
-    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V4" > "${_mq_ptmp}/v4" 2>/dev/null || true) &
-    _mq_p4=$!
-    (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V6" > "${_mq_ptmp}/v6" 2>/dev/null || true) &
-    _mq_p6=$!
+    case "$_mq_p" in
+        ''|*[!0-9]*)
+            (curl -fsS --interface "$_mq_p" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V4" > "${_mq_ptmp}/v4" 2>/dev/null || true) &
+            _mq_p4=$!
+            (curl -fsS --interface "$_mq_p" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V6" > "${_mq_ptmp}/v6" 2>/dev/null || true) &
+            _mq_p6=$!
+            ;;
+        *)
+            (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V4" > "${_mq_ptmp}/v4" 2>/dev/null || true) &
+            _mq_p4=$!
+            (curl -fsS --socks5-hostname "127.0.0.1:${_mq_p}" --connect-timeout 2 --max-time 3 "$MASQUE_TRACE_V6" > "${_mq_ptmp}/v6" 2>/dev/null || true) &
+            _mq_p6=$!
+            ;;
+    esac
     wait "$_mq_p4" 2>/dev/null || true
     wait "$_mq_p6" 2>/dev/null || true
 
@@ -958,6 +1328,26 @@ masque_probe_port() {
     printf '%s|%s|%s\n' "${_mq_v4:-未获取}" "${_mq_v6:-未获取}" "$_mq_wok"
 }
 
+masque_lane_target() {
+    if masque_is_tun_arch; then
+        masque_tun_iface_for_slot "${1:-main}"
+    elif [ "${1:-main}" = "backup" ]; then
+        printf '%s\n' "$MASQUE_PORT_BACKUP"
+    else
+        printf '%s\n' "$MASQUE_PORT_MAIN"
+    fi
+}
+
+masque_lane_disp() {
+    if masque_is_tun_arch; then
+        masque_tun_iface_for_slot "${1:-main}"
+    elif [ "${1:-main}" = "backup" ]; then
+        printf ':%s\n' "$MASQUE_PORT_BACKUP"
+    else
+        printf ':%s\n' "$MASQUE_PORT_MAIN"
+    fi
+}
+
 masque_collect_exit_cache() {
     warp_load_mode_env
     _mq_now=$(date +%s)
@@ -981,20 +1371,20 @@ masque_collect_exit_cache() {
     fi
     _mq_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-ip.XXXXXX") || return 1
     if [ "$(masque_service_state sbox-usque)" = "运行中" ]; then
-        (masque_probe_port "$MASQUE_PORT_MAIN" > "${_mq_tmpdir}/main") &
+        (masque_probe_port "$(masque_lane_target main)" > "${_mq_tmpdir}/main") &
     else
         printf '未运行|未运行|off\n' > "${_mq_tmpdir}/main"
     fi
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         if [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
-            (masque_probe_port "$MASQUE_PORT_BACKUP" > "${_mq_tmpdir}/bak") &
+            (masque_probe_port "$(masque_lane_target backup)" > "${_mq_tmpdir}/bak") &
         else
             printf '未运行|未运行|off\n' > "${_mq_tmpdir}/bak"
         fi
     fi
     wait
     MASQUE_EXIT_CACHE_MAIN=$(cat "${_mq_tmpdir}/main" 2>/dev/null || printf '未获取|未获取|off')
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         MASQUE_EXIT_CACHE_BACKUP=$(cat "${_mq_tmpdir}/bak" 2>/dev/null || printf '未获取|未获取|off')
     else
         MASQUE_EXIT_CACHE_BACKUP=""
@@ -1042,7 +1432,7 @@ masque_show_channel_summary() {
         printf '  WARP 模式  MASQUE (usque，当前出站: %s)\n' "$_mq_default"
     fi
 
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
         _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
         printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
@@ -1057,7 +1447,7 @@ masque_show_channel_summary() {
     _mq_delay1=""
     _mq_delay2=""
     if command -v warp_query_outbound_delay >/dev/null 2>&1; then
-        if [ "$MASQUE_ARCH" = "dual" ]; then
+        if masque_is_dual_arch; then
             _mq_dtmp=$(mktemp -d "${TMPDIR:-/tmp}/sbox-mq-d.XXXXXX" 2>/dev/null || printf '/tmp/sbox-mq-d.%s' "$$")
             mkdir -p "$_mq_dtmp" 2>/dev/null || true
             (warp_query_outbound_delay "sbox-warp-1" > "${_mq_dtmp}/d1" 2>/dev/null || true) &
@@ -1085,9 +1475,9 @@ masque_show_channel_summary() {
     _mq_v6_1=${_mq_r_1%%|*}
     _mq_lat1=""
     [ -n "$_mq_delay1" ] && _mq_lat1=" ${C_D}(${_mq_delay1}ms)${C_N}"
-    printf '  %b[主路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
-        "$C_G" "$C_N" "$MASQUE_PORT_MAIN" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N" "$_mq_lat1"
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    printf '  %b[主路]%b %-7s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
+        "$C_G" "$C_N" "$(masque_lane_disp main)" "$_mq_badge1" "$C_D" "$C_N" "$C_W" "${_mq_v4_1:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_1:-未获取}" "$C_N" "$_mq_lat1"
+    if masque_is_dual_arch; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
         if [ "$_mq_st2" = "运行中" ]; then
             _mq_badge2="${C_Y}◎ 热备${C_N}"
@@ -1099,8 +1489,11 @@ masque_show_channel_summary() {
         _mq_v6_2=${_mq_r_2%%|*}
         _mq_lat2=""
         [ -n "$_mq_delay2" ] && _mq_lat2=" ${C_D}(${_mq_delay2}ms)${C_N}"
-        printf '  %b[备路]%b :%-5s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
-            "$C_Y" "$C_N" "$MASQUE_PORT_BACKUP" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N" "$_mq_lat2"
+        printf '  %b[备路]%b %-7s (%b) %bIPv4%b %b%-15s%b %bIPv6%b %b%s%b%b\n' \
+            "$C_Y" "$C_N" "$(masque_lane_disp backup)" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N" "$_mq_lat2"
+    fi
+    if ! masque_is_tun_arch && masque_supports_nativetun >/dev/null 2>&1; then
+        printf '  %b优化提示%b  检测到 TUN 就绪，可在 WARP 菜单 [1] 切往高性能 nativetun-dual\n' "$C_Y" "$C_N"
     fi
 }
 
@@ -1147,23 +1540,47 @@ masque_stop_legacy_wg() {
 
 masque_install_body() {
     _mq_target_arch="${1:-}"
+    _mq_allow_fallback="${2:-1}"
     warp_load_mode_env
-    [ -n "$_mq_target_arch" ] && MASQUE_ARCH="$_mq_target_arch"
+    if [ -n "$_mq_target_arch" ]; then
+        MASQUE_ARCH="$_mq_target_arch"
+    elif [ "$WARP_MODE" != "masque" ]; then
+        if masque_supports_nativetun >/dev/null 2>&1; then
+            MASQUE_ARCH="nativetun-dual"
+        else
+            MASQUE_ARCH="dual"
+        fi
+    fi
 
     [ -f "$CONF_FILE" ] || { err "❌ 未找到 sing-box 配置文件: $CONF_FILE"; return 1; }
     masque_ensure_deps || return 1
     masque_ensure_bin || return 1
     masque_tune_udp_buf
+
+    if masque_is_tun_arch && ! masque_supports_nativetun >/dev/null 2>&1; then
+        _mq_fb="dual"
+        [ "$MASQUE_ARCH" = "nativetun" ] && _mq_fb="l4-socks"
+        warn "⚠️ 当前宿主机不支持 /dev/net/tun、iproute2 或 ip rule 策略路由，自动降级为 ${_mq_fb} 架构"
+        MASQUE_ARCH="$_mq_fb"
+    fi
+
+    if [ "$MASQUE_ARCH" = "nativetun-dual" ] && [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && ! masque_has_ipv4_default_route; then
+        warn "⚠️ 检测到纯 IPv6 宿主机（无 IPv4 默认路由），备路不支持 --http2，已自动回退为双 H3"
+        MASQUE_TUN_BAK_PROTO="h3"
+    fi
+
     masque_ensure_configs "$MASQUE_ARCH" || return 1
 
-    # 若原端口未被我方服务占用则复用，否则分配新端口
-    if [ -z "$MASQUE_PORT_MAIN" ] || { [ "$(masque_service_state sbox-usque)" != "运行中" ] && masque_port_in_use "$MASQUE_PORT_MAIN"; }; then
-        MASQUE_PORT_MAIN=$(masque_pick_port "$MASQUE_BASE_PORT" 0)
-    fi
-    if [ "$MASQUE_ARCH" = "dual" ]; then
-        if [ -z "$MASQUE_PORT_BACKUP" ] || [ "$MASQUE_PORT_BACKUP" = "$MASQUE_PORT_MAIN" ] || \
-           { [ "$(masque_service_state sbox-usque-backup)" != "运行中" ] && masque_port_in_use "$MASQUE_PORT_BACKUP"; }; then
-            MASQUE_PORT_BACKUP=$(masque_pick_port $((MASQUE_PORT_MAIN + 1)) "$MASQUE_PORT_MAIN")
+    # 若原端口未被我方服务占用则复用，否则分配新端口（仅 socks 架构需要）
+    if ! masque_is_tun_arch; then
+        if [ -z "$MASQUE_PORT_MAIN" ] || { [ "$(masque_service_state sbox-usque)" != "运行中" ] && masque_port_in_use "$MASQUE_PORT_MAIN"; }; then
+            MASQUE_PORT_MAIN=$(masque_pick_port "$MASQUE_BASE_PORT" 0)
+        fi
+        if [ "$MASQUE_ARCH" = "dual" ]; then
+            if [ -z "$MASQUE_PORT_BACKUP" ] || [ "$MASQUE_PORT_BACKUP" = "$MASQUE_PORT_MAIN" ] || \
+               { [ "$(masque_service_state sbox-usque-backup)" != "运行中" ] && masque_port_in_use "$MASQUE_PORT_BACKUP"; }; then
+                MASQUE_PORT_BACKUP=$(masque_pick_port $((MASQUE_PORT_MAIN + 1)) "$MASQUE_PORT_MAIN")
+            fi
         fi
     fi
 
@@ -1172,6 +1589,7 @@ masque_install_body() {
 
     masque_stop_legacy_wg
     masque_stop_services
+    masque_tun_cleanup_all
 
     if ! masque_install_services; then
         err "❌ 安装 MASQUE 系统服务失败"
@@ -1180,21 +1598,38 @@ masque_install_body() {
     if ! masque_service_action start; then
         err "❌ 启动 usque 服务失败"
         masque_stop_services
+        if masque_is_tun_arch && [ "$_mq_allow_fallback" = "1" ]; then
+            _mq_fb="dual"
+            [ "$MASQUE_ARCH" = "nativetun" ] && _mq_fb="l4-socks"
+            warn "⚠️ nativetun 启动或建卡失败，正在自动回滚并降级为 ${_mq_fb}..."
+            masque_tun_cleanup_all
+            masque_install_body "$_mq_fb" "0"
+            return $?
+        fi
         return 1
     fi
 
     info "🔍 正在验证 MASQUE 隧道出口连通性..."
-    if ! masque_verify_port_ready "$MASQUE_PORT_MAIN"; then
-        err "❌ 主路 (127.0.0.1:${MASQUE_PORT_MAIN}) 未能通过 WARP 出口验证"
+    _mq_main_tgt=$(masque_lane_target main)
+    if ! masque_verify_port_ready "$_mq_main_tgt"; then
+        err "❌ 主路 ($(masque_lane_disp main)) 未能通过 WARP 出口验证"
+        masque_stop_services
+        if masque_is_tun_arch && [ "$_mq_allow_fallback" = "1" ]; then
+            _mq_fb="dual"
+            [ "$MASQUE_ARCH" = "nativetun" ] && _mq_fb="l4-socks"
+            warn "⚠️ nativetun 隧道验证未通过，正在自动回滚并降级为 ${_mq_fb}..."
+            masque_tun_cleanup_all
+            masque_install_body "$_mq_fb" "0"
+            return $?
+        fi
         if [ "$MASQUE_ARCH" != "socks-http2" ]; then
             warn "💡 若宿主机同时封禁了 UDP 443，可尝试切换为「单路 socks --http2 (TCP 443)」"
         fi
-        masque_stop_services
         return 1
     fi
-    if [ "$MASQUE_ARCH" = "dual" ]; then
-        if ! masque_verify_port_ready "$MASQUE_PORT_BACKUP"; then
-            warn "⚠️ 备路 HTTP/2 (127.0.0.1:${MASQUE_PORT_BACKUP}) 暂未就绪，请稍后在状态面板复查"
+    if masque_is_dual_arch; then
+        if ! masque_verify_port_ready "$(masque_lane_target backup)"; then
+            warn "⚠️ 备路 ($(masque_lane_disp backup)) 暂未就绪，请稍后在状态面板复查"
         fi
     fi
 
@@ -1251,7 +1686,7 @@ masque_status() {
     _mq_mem=$(masque_total_mem_mib)
     printf '  内存检测  %s MiB\n' "$_mq_mem"
 
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         _mq_mg=$(masque_read_svc_mem_gc "sbox-usque" "$(masque_calc_mem_tier "dual-main")")
         _mq_bg=$(masque_read_svc_mem_gc "sbox-usque-backup" "$(masque_calc_mem_tier "dual-backup")")
         printf '  %b内存配额%b  主路 %b%s%b %b(GOGC=%s)%b  %b|%b  备路 %b%s%b %b(GOGC=%s)%b\n' \
@@ -1264,23 +1699,23 @@ masque_status() {
     fi
 
     _mq_st1=$(masque_service_state "sbox-usque")
-    _mq_p1=$(masque_probe_port "$MASQUE_PORT_MAIN")
+    _mq_p1=$(masque_probe_port "$(masque_lane_target main)")
     _mq_v4_1=${_mq_p1%%|*}
     _mq_rest_1=${_mq_p1#*|}
     _mq_v6_1=${_mq_rest_1%%|*}
     _mq_w_1=${_mq_rest_1##*|}
-    printf '  [主路]    127.0.0.1:%s | 服务: %s | warp=%s | IPv4: %s | IPv6: %s\n' \
-        "$MASQUE_PORT_MAIN" "$_mq_st1" "$_mq_w_1" "$_mq_v4_1" "$_mq_v6_1"
+    printf '  [主路]    %-15s | 服务: %s | warp=%s | IPv4: %s | IPv6: %s\n' \
+        "$(masque_lane_disp main)" "$_mq_st1" "$_mq_w_1" "$_mq_v4_1" "$_mq_v6_1"
 
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         _mq_st2=$(masque_service_state "sbox-usque-backup")
-        _mq_p2=$(masque_probe_port "$MASQUE_PORT_BACKUP")
+        _mq_p2=$(masque_probe_port "$(masque_lane_target backup)")
         _mq_v4_2=${_mq_p2%%|*}
         _mq_rest_2=${_mq_p2#*|}
         _mq_v6_2=${_mq_rest_2%%|*}
         _mq_w_2=${_mq_rest_2##*|}
-        printf '  [备路]    127.0.0.1:%s | 服务: %s | warp=%s | IPv4: %s | IPv6: %s\n' \
-            "$MASQUE_PORT_BACKUP" "$_mq_st2" "$_mq_w_2" "$_mq_v4_2" "$_mq_v6_2"
+        printf '  [备路]    %-15s | 服务: %s | warp=%s | IPv4: %s | IPv6: %s\n' \
+            "$(masque_lane_disp backup)" "$_mq_st2" "$_mq_w_2" "$_mq_v4_2" "$_mq_v6_2"
     fi
 }
 
@@ -1300,13 +1735,13 @@ masque_refresh_one_nolock() {
     _mq_did_failover=0
     if [ "$_mq_role" = "backup" ]; then
         _mq_svc="sbox-usque-backup"
-        _mq_port="$MASQUE_PORT_BACKUP"
-        _mq_lbl="备路(:${MASQUE_PORT_BACKUP})"
+        _mq_port=$(masque_lane_target backup)
+        _mq_lbl="备路($(masque_lane_disp backup))"
     else
         _mq_svc="sbox-usque"
-        _mq_port="$MASQUE_PORT_MAIN"
-        _mq_lbl="主路(:${MASQUE_PORT_MAIN})"
-        if [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
+        _mq_port=$(masque_lane_target main)
+        _mq_lbl="主路($(masque_lane_disp main))"
+        if masque_is_dual_arch && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
             warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 && _mq_did_failover=1 || true
         fi
     fi
@@ -1350,12 +1785,12 @@ masque_refresh_ips() (
             masque_refresh_one_nolock "main" || exit 1
             ;;
         2|backup)
-            [ "$MASQUE_ARCH" = "dual" ] || { err "❌ 当前非双路模式，无备路可刷新"; exit 1; }
+            masque_is_dual_arch || { err "❌ 当前非双路模式，无备路可刷新"; exit 1; }
             masque_refresh_one_nolock "backup" || exit 1
             ;;
         ""|all)
             # 先备后主无感滚动重启，确保切换期间至少一路在线
-            if [ "$MASQUE_ARCH" = "dual" ]; then
+            if masque_is_dual_arch; then
                 masque_refresh_one_nolock "backup" || true
             fi
             masque_refresh_one_nolock "main" || exit 1
@@ -1374,13 +1809,13 @@ masque_reregister() (
     warp_load_mode_env
     masque_ensure_bin || exit 1
     masque_register_config "$MASQUE_CONF_MAIN" || exit 1
-    if [ "$MASQUE_ARCH" = "dual" ]; then
+    if masque_is_dual_arch; then
         masque_register_config "$MASQUE_CONF_BACKUP" || exit 1
     fi
     if ! warp_is_paused; then
         masque_service_action restart || exit 1
         sleep 2
-        masque_verify_port_ready "$MASQUE_PORT_MAIN" && info "✅ 新账号已生效且通过 WARP 出口校验" || warn "⚠️ 服务已重启，请稍后检查状态面板"
+        masque_verify_port_ready "$(masque_lane_target main)" && info "✅ 新账号已生效且通过 WARP 出口校验" || warn "⚠️ 服务已重启，请稍后检查状态面板"
     else
         info "✅ 新账号已保存（当前处于暂停状态，恢复后生效）"
     fi
@@ -1402,6 +1837,7 @@ masque_pause() (
         warp_switch_route_final "$_mq_target" || { err "❌ 切换出站至 $_mq_target 失败"; exit 1; }
     fi
     masque_stop_services
+    masque_tun_cleanup_all
     date '+%Y-%m-%d %H:%M:%S' > "$WARP_PAUSE_FLAG" || exit 1
     chmod 600 "$WARP_PAUSE_FLAG" 2>/dev/null || true
     info "✅ 已暂停 MASQUE（当前出站: ${_mq_target}），已停止 usque 进程并保留账号配置"
@@ -1440,21 +1876,75 @@ masque_uninstall() (
     info "✅ 已彻底卸载 WARP MASQUE（sing-box 本体与入站节点不受影响）"
 )
 
+masque_toggle_tun_backup_proto() (
+    warp_lock || exit 1
+    trap 'warp_unlock' EXIT
+    trap 'warp_unlock; exit 1' HUP INT TERM
+    warp_load_mode_env
+    if [ "$WARP_MODE" != "masque" ] || [ "$MASQUE_ARCH" != "nativetun-dual" ]; then
+        err "❌ 仅 nativetun-dual 模式下支持切换备路协议"
+        exit 1
+    fi
+    if [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ]; then
+        MASQUE_TUN_BAK_PROTO="h3"
+    else
+        if ! masque_has_ipv4_default_route; then
+            err "❌ 当前为纯 IPv6 宿主机（无 IPv4 默认路由），usque --http2 仅支持 IPv4 端点，禁止切为 H2 以免备路失联"
+            exit 1
+        fi
+        MASQUE_TUN_BAK_PROTO="http2"
+    fi
+    warp_save_mode_env || exit 1
+    masque_install_services || exit 1
+    if ! warp_is_paused; then
+        masque_restart_one_svc "sbox-usque-backup" || exit 1
+        sleep 2
+        if masque_verify_port_ready "$(masque_lane_target backup)"; then
+            info "✅ 备路 (sboxmq2) 已切换为 ${MASQUE_TUN_BAK_PROTO} 并通过出口校验"
+        else
+            warn "⚠️ 备路服务已重启为 ${MASQUE_TUN_BAK_PROTO}，请稍后在状态面板复查"
+        fi
+    else
+        info "✅ 备路协议已保存为 ${MASQUE_TUN_BAK_PROTO}（恢复后生效）"
+    fi
+)
+
 masque_choose_arch_menu() {
     MASQUE_ARCH_SEL=""
     menu_title "选择 MASQUE 运行架构"
-    echo "  提示：dual 主路与 l4-socks 仅转发 TCP（性能最高）；需转发 UDP 时请选单路 socks。"
-    menu_option 1 "双路异构热备（推荐默认：l4-socks主 + socks--http2备，实测空载合计 ~19MB）"
-    menu_option 2 "单路 l4-socks（UDP 443，仅转发 TCP，内存/CPU 最低）"
-    menu_option 3 "单路 socks（UDP 443，完整 TCP + UDP 转发）"
-    menu_option 4 "单路 socks --http2（TCP 443，全 UDP 被封兜底）"
-    menu_option 0 "取消"
-    ask "请选择 [0-4] (默认 1): "
-    case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-        ""|1) MASQUE_ARCH_SEL="dual" ;;
-        2)    MASQUE_ARCH_SEL="l4-socks" ;;
-        3)    MASQUE_ARCH_SEL="socks" ;;
-        4)    MASQUE_ARCH_SEL="socks-http2" ;;
-        *)    return 1 ;;
-    esac
+    if masque_supports_nativetun >/dev/null 2>&1; then
+        echo "  提示：检测到 /dev/net/tun 与策略路由就绪，优先推荐 nativetun（原生 TCP+UDP，180+ Mbps）。"
+        menu_option 1 "双路 nativetun 双 H3（首选默认：sboxmq1+sboxmq2，180+ Mbps 无感切换）"
+        menu_option 2 "单路 nativetun H3（仅 sboxmq1，~14MB 内存，原生 TCP+UDP）"
+        menu_option 3 "双路 socks 异构热备（l4-socks主 + socks--http2备，无 TUN 兜底）"
+        menu_option 4 "单路 l4-socks（UDP 443，仅转发 TCP，内存/CPU 最低）"
+        menu_option 5 "单路 socks（UDP 443，完整 TCP + UDP 转发）"
+        menu_option 6 "单路 socks --http2（TCP 443，全 UDP 被封兜底）"
+        menu_option 0 "取消"
+        ask "请选择 [0-6] (默认 1): "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            ""|1) MASQUE_ARCH_SEL="nativetun-dual" ;;
+            2)    MASQUE_ARCH_SEL="nativetun" ;;
+            3)    MASQUE_ARCH_SEL="dual" ;;
+            4)    MASQUE_ARCH_SEL="l4-socks" ;;
+            5)    MASQUE_ARCH_SEL="socks" ;;
+            6)    MASQUE_ARCH_SEL="socks-http2" ;;
+            *)    return 1 ;;
+        esac
+    else
+        echo "  提示：dual 主路与 l4-socks 仅转发 TCP（性能最高）；需转发 UDP 时请选单路 socks。"
+        menu_option 1 "双路异构热备（推荐默认：l4-socks主 + socks--http2备，实测空载合计 ~19MB）"
+        menu_option 2 "单路 l4-socks（UDP 443，仅转发 TCP，内存/CPU 最低）"
+        menu_option 3 "单路 socks（UDP 443，完整 TCP + UDP 转发）"
+        menu_option 4 "单路 socks --http2（TCP 443，全 UDP 被封兜底）"
+        menu_option 0 "取消"
+        ask "请选择 [0-4] (默认 1): "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            ""|1) MASQUE_ARCH_SEL="dual" ;;
+            2)    MASQUE_ARCH_SEL="l4-socks" ;;
+            3)    MASQUE_ARCH_SEL="socks" ;;
+            4)    MASQUE_ARCH_SEL="socks-http2" ;;
+            *)    return 1 ;;
+        esac
+    fi
 }

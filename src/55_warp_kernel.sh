@@ -1740,8 +1740,16 @@ run_warp_setup() {
         fi
         menu_option 7 "彻底卸载 MASQUE（先安全切回直连再清理）"
         menu_option 8 "切换回「三路内核态 WireGuard UDP（默认模式）」"
-        menu_option 0 "返回"
-        ask "请选择 [0-8]: "
+        if [ "$MASQUE_ARCH" = "nativetun-dual" ]; then
+            _mq_bak_lbl="H3 -> 切换为 H2(--http2)"
+            [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _mq_bak_lbl="H2(--http2) -> 切换为 H3"
+            menu_option 9 "切换 nativetun 备路协议（当前: ${_mq_bak_lbl}）"
+            menu_option 0 "返回"
+            ask "请选择 [0-9]: "
+        else
+            menu_option 0 "返回"
+            ask "请选择 [0-8]: "
+        fi
         _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_warp_choice" in
             1)
@@ -1755,7 +1763,7 @@ run_warp_setup() {
                 ;;
             2) masque_status; pause ;;
             3)
-                if [ "$MASQUE_ARCH" = "dual" ]; then
+                if masque_is_dual_arch; then
                     ask "刷新目标 [all=滚动全刷(默认) / 1=仅主路 / 2=仅备路]: "
                     masque_refresh_ips "$(printf '%s' "${REPLY:-all}" | tr -d ' \t\r')"
                 else
@@ -1780,6 +1788,14 @@ run_warp_setup() {
             8)
                 run_warp_install_flow
                 pause
+                ;;
+            9)
+                if [ "$MASQUE_ARCH" = "nativetun-dual" ]; then
+                    masque_toggle_tun_backup_proto
+                    pause
+                else
+                    warn "无效输入: $_warp_choice"; pause
+                fi
                 ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
@@ -1884,16 +1900,21 @@ warp_command() {
             fi
             ;;
         masque)
-            _mq_sub="${2:-dual}"
+            _mq_sub="${2:-}"
             case "$_mq_sub" in
-                dual|l4-socks|socks|socks-http2) masque_install "$_mq_sub" ;;
+                ""|install) masque_install "" ;;
+                nativetun-dual|nativetun|dual|l4-socks|socks|socks-http2) masque_install "$_mq_sub" ;;
+                bak-proto) masque_toggle_tun_backup_proto ;;
                 status) masque_status ;;
                 reregister) masque_reregister ;;
                 pause) masque_pause ;;
                 resume) masque_resume ;;
                 uninstall) masque_uninstall ;;
-                *) err "用法: sbox warp masque [dual|l4-socks|socks|socks-http2|status|reregister|pause|resume|uninstall]"; return 2 ;;
+                *) err "用法: sbox warp masque [nativetun-dual|nativetun|dual|l4-socks|socks|socks-http2|bak-proto|status|reregister|pause|resume|uninstall]"; return 2 ;;
             esac
+            ;;
+        mq-tun-up)
+            masque_tun_apply_slot "${2:-1}"
             ;;
         daemon) warp_daemon ;;
         log) tail -n 100 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 保活日志" ;;

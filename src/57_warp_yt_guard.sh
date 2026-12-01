@@ -163,13 +163,26 @@ yt_guard_probe_wg_slot() {
 yt_guard_probe_masque_port() {
     _yt_port="$1"
     _yt_aaaa="$2"
-    _yt_code=$(curl -s -o /dev/null -w '%{http_code}' \
-        -x "socks5://127.0.0.1:${_yt_port}" \
-        --connect-timeout 4 --max-time 8 \
-        --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
-        -X POST "$YT_PROBE_URL" \
-        -H "Content-Type: application/json" \
-        -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+    case "$_yt_port" in
+        ''|*[!0-9]*)
+            _yt_code=$(curl -6 -s -o /dev/null -w '%{http_code}' \
+                --interface "$_yt_port" \
+                --connect-timeout 4 --max-time 8 \
+                --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
+                -X POST "$YT_PROBE_URL" \
+                -H "Content-Type: application/json" \
+                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+            ;;
+        *)
+            _yt_code=$(curl -s -o /dev/null -w '%{http_code}' \
+                -x "socks5://127.0.0.1:${_yt_port}" \
+                --connect-timeout 4 --max-time 8 \
+                --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
+                -X POST "$YT_PROBE_URL" \
+                -H "Content-Type: application/json" \
+                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+            ;;
+    esac
     [ -n "$_yt_code" ] || _yt_code="000"
     printf '%s\n' "$_yt_code"
 }
@@ -182,10 +195,10 @@ yt_guard_probe_channel() {
             yt_guard_probe_wg_slot "${_yt_ch#wg}" "$_yt_aaaa"
             ;;
         mq_main)
-            yt_guard_probe_masque_port "$MASQUE_PORT_MAIN" "$_yt_aaaa"
+            yt_guard_probe_masque_port "$(masque_lane_target main)" "$_yt_aaaa"
             ;;
         mq_backup)
-            yt_guard_probe_masque_port "$MASQUE_PORT_BACKUP" "$_yt_aaaa"
+            yt_guard_probe_masque_port "$(masque_lane_target backup)" "$_yt_aaaa"
             ;;
         *) printf '000\n' ;;
     esac
@@ -196,8 +209,8 @@ yt_guard_channel_label() {
         wg1) printf 'Kernel-通道1(sboxwg1)\n' ;;
         wg2) printf 'Kernel-通道2(sboxwg2)\n' ;;
         wg3) printf 'Kernel-通道3(sboxwg3)\n' ;;
-        mq_main) printf 'MASQUE-主路(:%s)\n' "$MASQUE_PORT_MAIN" ;;
-        mq_backup) printf 'MASQUE-备路(:%s)\n' "$MASQUE_PORT_BACKUP" ;;
+        mq_main) printf 'MASQUE-主路(%s)\n' "$(masque_lane_disp main)" ;;
+        mq_backup) printf 'MASQUE-备路(%s)\n' "$(masque_lane_disp backup)" ;;
         *) printf '%s\n' "$1" ;;
     esac
 }
@@ -205,7 +218,7 @@ yt_guard_channel_label() {
 yt_guard_active_channels() {
     if [ "$WARP_MODE" = "masque" ]; then
         _yt_chs=""
-        if [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+        if masque_is_dual_arch && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
             # 双路时将备路排在前面，确保两路均需刷新时先备后主无感滚动重启
             _yt_chs="mq_backup"
         fi
@@ -250,12 +263,12 @@ yt_guard_refresh_and_verify_channel() {
             ;;
         mq_main|mq_backup)
             _yt_role="main"
-            _yt_port="$MASQUE_PORT_MAIN"
+            _yt_port=$(masque_lane_target main)
             _yt_keep_bak="0"
             if [ "$_yt_ch" = "mq_backup" ]; then
                 _yt_role="backup"
-                _yt_port="$MASQUE_PORT_BACKUP"
-            elif [ "$MASQUE_ARCH" = "dual" ] && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
+                _yt_port=$(masque_lane_target backup)
+            elif masque_is_dual_arch && [ "$(masque_service_state sbox-usque-backup)" = "运行中" ]; then
                 _yt_keep_bak="1"
                 command -v warp_clash_api_select >/dev/null 2>&1 && \
                     warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 || true

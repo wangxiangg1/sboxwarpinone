@@ -530,7 +530,7 @@ check_and_migrate_services() {
     if command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env
         if [ "$WARP_MODE" = "masque" ] && command -v masque_calc_mem_tier >/dev/null 2>&1; then
-            if [ "$MASQUE_ARCH" = "dual" ]; then
+            if masque_is_dual_arch; then
                 _cm_tier_main=$(masque_calc_mem_tier "dual-main")
                 _cm_tier_bak=$(masque_calc_mem_tier "dual-backup")
             else
@@ -559,7 +559,7 @@ check_and_migrate_services() {
                 fi
             fi
 
-            if [ "$MASQUE_ARCH" = "dual" ]; then
+            if masque_is_dual_arch; then
                 _cm_ub_file=$(_svc_file_path "sbox-usque-backup")
                 if [ -f "$_cm_ub_file" ]; then
                     _cm_exp_gm2=$(printf '%s' "$_cm_tier_bak" | cut -d'|' -f1)
@@ -592,8 +592,8 @@ check_and_migrate_services() {
                 _cm_need_wd=1
             fi
 
-            # 2c. 检查 MASQUE dual 模式 config.json 中 sbox-warp-auto 是否已迁移为 selector 严格主备
-            if [ "$MASQUE_ARCH" = "dual" ] && [ -f "$CONF_FILE" ]; then
+            # 2c. 检查 MASQUE 双路模式 config.json 中 sbox-warp-auto 是否已迁移为 selector 严格主备
+            if masque_is_dual_arch && [ -f "$CONF_FILE" ]; then
                 _cm_ut_type=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .type // empty' "$CONF_FILE" 2>/dev/null || true)
                 _cm_ut_def=$(jq -r '.outbounds[]? | select(.tag == "sbox-warp-auto") | .default // empty' "$CONF_FILE" 2>/dev/null || true)
                 if [ -n "$_cm_ut_type" ] && { [ "$_cm_ut_type" != "selector" ] || [ "$_cm_ut_def" != "sbox-warp-1" ]; }; then
