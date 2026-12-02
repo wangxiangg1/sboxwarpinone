@@ -3,7 +3,7 @@
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
 # 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
-# 版本    : 1.2.0
+# 版本    : 1.2.16
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.15"
+SCRIPT_VERSION="1.2.16"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -8093,40 +8093,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA3WENCc0YwZmhScXNlMmgr
-eEpoZStnIDE0ClFRT254MHhUODMrZDA4S0F4eXZwRTFOa3YyQk0vTitZN0UyQlow
-WndaR0kKLS0tIHRUbHdnYVB3dXZrcHR4MCtjUWxqci95aGxvV2syNytaUGxmSlBN
-TXQ1ZFUKQM0nyWR5sxH14qqI5x0G1LoDkE89wkcZOondIY/n0EI4pxvd8Y/7xc/J
-FwD61LwXCmkH3rU3DNpB+Tywxp8AdIOii+1de66Y/ZP97jD9aV8gsprbcJVlAAla
-5+VSx14zFK8cw+FHZC+TeOvaXDUY8GrGyuGOTDppWZXnwOEnsGaDrtT3vClnD2Xq
-4Pf/KGEBWL5wdtLerya8NzvQHgaSR4VqJun5hzUboGvvRCsOqoLbidvLbJM1RytJ
-aHF5IgGe+BESZvItcW88ZdCCHBrAxw0iXxpZ6fuGbrtXfE3pkwTVC81PHwNS+h7E
-uDh+ebK501b6BcY6PK2nnTVL6r35nY5y1B3Ku5aVMERRG+QzMf7FEpznjVC0uv6/
-Z4Us5n7OlTIIqCq1Am2XOy1by+gbphMH2gr0xlYQj+yMBSuPp4119zFyfF5HYNPN
-kwGiShnGpuBgQ8v8tW5WkNxtk7j/0s18um2WCtkvPEmr/Jkz63uT3FAy3I7Q7nIj
-RHY7bmbgu5G9G6wV6Ib8gC2Qdrp/yoqjw8wPeM1AekNRVQKcVaflORy2YQS6xePy
-CZteYKrKGzzI8tFbawrj6+HCZBxFDHK+LrwGNJC9gDsJNHC28JMvEcQ73QaNFLmc
-ine3ThapII5w4HIpg2s7Z09mrtLLQE2zyBbCMVI7OvUKBtrWI9cUdyUGK2ky5ntM
-AOe+B7g7Y1WnHplN73sxjLZLJdgFADtkspU4GgKqPzA8cWL3Ub8Kku8KNCv6/ytR
-v3x/AkPIvZ4W+LVH9heaapyt6EeKdBFJqdw+Azi+jt06/GXWhjxZ61zw93we5qUV
-8RZsx9TEOKQAcedir671PGcRM9WWm1hZ0/X0dDQ3fiJzYIyV/+hPIeJ/4z2cJpch
-xuy8y0puUoHmOoQmr9j/a9SuecA1d0OLgsG1tiRKA1su+AsMdKTGOgWDxEgTjHxq
-0wlLqv+jLY9nfFhFLFxN3vSJPCeXtnowFXeXDDYtAdhrO5vhbh/w9nzDcqEfcg3Y
-2bHlsoteXsq2RN1UHXvI8fmTKEdOCXDJ2/6DE7i9S6exHvoOZjnPrY6xs7FUZpvj
-5dYvOMQnvtPQrGKfOqPNk/yh/OfJDaO57Bj3sNPjcmJaVXqtUr4VuBz+NAelgxeK
-m0Ch1zNwgGADc62RxaAF1ZPePBF8rEs5rVyMga9QwNENaR3slGXVMC/Nev+g8GqU
-+ahFENOQQXnSjcjk1KezbUBIqrcSEbpW3Hc8C43g2N4puYDjX7Cq4dcJRmgmNmO5
-Lv3BoHE0D1jyQNJvirYePJ8FHYpTNjZ9rTfj8lAaPKb6KDb/VRq3lE1F/kKD5n6o
-pIvLVABzfPChc2Hgu4p29nnmlmKCJ34H/duH4hWiKxGOkhu4au2hknG9UkbBn/q9
-d1nA+0J6Wk5ROx2Yc/l0KjsiRoOQiMRoVuL7OfVdqvqrA82lubqQW8moT/VLeFcI
-PMBD4NXuPKCJCCNqrGrnRshtBeJR3RShO6VXsXJzCKZQrKOeZkmKBcL/OffpjKAj
-JTVjM1Gv5eF9ECTIsuuaggk5YR4xcOxsG+joO1UxW3uVqYh40jeyveGsgVpQFaZ1
-RIU2TJpHllx4OWkj42zvo/zROqCTS3H3t+r5r5cg5JsF15Ae14zNzCJt2rJxVP6w
-XtqRnU6RuRidzQ/yt8Rc5tD1Qmsby6P406qbGz1Q0PzHNZvHv4ryulfKMFe31SZj
-OaloYaIJAXSVGAiLsL8UMhjt4yWiMa2AKHMTOgbx4yb4oSKjeG9lN21WBBYzLkiv
-x+Sm0ivdn7UrBxMrnchY5+0EmcJdN6BzxHgH+FsSNeqJGMZH6J2hUk9G0D8E/V6f
-UitRTxv5Mf7K5kTM+EUdhXIYl5pzE/e/vQNO9AQlnz++tw8+6bYOV/P5SvQXAqL5
-/6d8Pxs8AkhxB4v5oLebwfPGBXh2
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBET25tNWdIZk5ELzlvd0VP
+bDlNVXBnIDE0Cm0vK0N6VW5UZFVFM2tRNmhoeWJGVUtoMUdORGVmS3JDME1WaHJp
+QmpFdkEKLS0tIGl3S0VsSUhtUng1WU9tbUVDVXdHUEZXZ3UzbXcvYk5lbTFqa0Q0
+OUtmZzQKLFuhY5rgeZmXpMaS0uofYlWCS9ULx8ZkpkIJONssiIwIUFMknFWF4Vag
+GX3ZxR8k+hBZN8p+H18ElibvwExPGcbCJn89fFF+akM1bTK6bd1ZyObI52OK3Z3W
+vK8IkPy4hZeCsHtQnRqUc+CmmcpkaGMslRtD6xGRhfteoldK9gToP/RjjONRf/2m
+ZKgojLUQ4xRmNy2bAKzW7GoRXeizWU01FvAYSlA7OJhOh1/+YvVGEln2KoaZVe63
+C9f9MquidKUY1dM0EIwRTj/ZfPrf1xPx8IsJTcaS1HaPGkzSD6HKxptEwym/p+m8
+iaaq/hgtZaqqqs5CDP4bbLX4mibHJQbmjG3zc3VmLGQtqCU78ZSyUT03ZbAGOCdC
+P3K4t6tsU9qSM7DAhEGj1bfL2npa1km55Gu7aFJv/A9Yqn6gQAXqrki5jcv0OpLY
+3JhnOQpQk80mzz8x/RndxMd2pAzKt4DcobtmsO5+d9hvE2lcCdRlZQQIly63pxnW
+2NCTTlX9ATg5KKAtwA9uBhcDK0GLMMNePQ6Pc9jYoiz+FmiRiPVqRc+KZ3OMrjnt
+NGb5QbSgaKSvWQ3tl2jHOVeAVO65b2ohC3KnydZ4Kt8u2j+mGLbCYNXzRuxW/hH0
+qHYlyHs1SfEe0JQ6qiIFpTHZ5OTI6hujD9l+pmfltATbE9nz8lCjT2MBZOSH76Js
+mVdHfMGrwe5koKZMsKtqW898KtMsCLqTZmUL/aSBHRgo43i8XdwaRkg2dHb1uXfN
+p0HrDcR31c/fNwpbhoi39G0y+y/KsO7jqrRS07AMA3oEUbMy4GJqSw730Zl6eJZi
+tvzxGOEah95NDsDNzb2xwZ3oJtNGyAk9GQE6vy1A5xfVpVT8UCmywlLLli+8IHUr
+yvcFVC/9+fzdJAvgwvYWISn7zwyEv7N7SZaA0fTYNq//UtNneLG6fKZI9ZjU200a
+1mn+8jS4gsIQRsbREVbqPZCSN7DU+bj2cJ6RP7pvDvuC4UVyyuV3HgK9YRWMWIpd
+jodvtzIt3XAqP5djYXGyiwBYUvwDaP951e4vpDn/SFOT4Y85VLupRBQP4UJSX+Uk
+0BKvNIwIIlt5LffCMEVJCBaG/Qa79yyuYXJ6BSdPnOBR9fmwnOSS3sLcvasnF7QH
+nTJ8ZB235ZzRI6w0iTxu2vM4bfWpL2xgWYrERO4lQ5UO2ZSx9pNi0InlXXXz2Bvs
+eWF4234qptE4ZGikrAm6dqXLAfU0Ttu+Lym/IygC+/0/8hQOuxNNnU7IBVSI+Rg6
+KNmnfCkNBEh8GVFtnrFzetsLeuDNlR3MlE7cKDSA3RcHvS89AhLja19G5Dl2RDP4
+1LntKEJ0dK1wo0iUxeoAiSvd9K+YwKQPy9emHPzGNaDdokm5vOn9Zxc7GrUuUxLr
+4b3NRNSS01YE5UYC4Dsn1adKCckpN4XcVlcvWKXgODCI8kYl206W8yu/DBbbVbxT
+/onniTuRp07Fkgs4vdUyhODZlzmcy8USXHnTNjVim8xC14zcil9bZbh/8vXwdjig
+LerNzNt867UxqAB2MQJaPU/YEWlKQP0kGdx8fq1e807yeZ5T/P9TMPPElpiIe7jB
+wyFREpDj0y8neO5IzdAkbcuxXOjpHDnfAE5Dt9j+y6pxipLm4/M6Cp2PHP+dc3mc
+oDTKNBWAha0KjvebhzJTCiyw+IX9u3Dfm+BiaUX0sGNuDcJ3DnC/c0tXGLzg3ip6
+lMjxM0LS9WMnHn/V2l0YJa5jHx4um278DfVY1gFDcJvzlmuM5sdXDCeUsc8luisd
+NJqh4X9pmwGGcSDlZrubS1hkH3Oxp2fRWFu1U3S/p9OWp+fuQ8U973sttQ9mqSYC
+6neZbKCX0o1bJMoqOmY6HKuQ195ECEjxQ4C+w+qs7jISCWFLDbA0qh5eA4gKuxzy
+CoPfVb/g1mAEnDG7fpX2FXkfr9RY
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -8273,7 +8273,7 @@ show_header() {
     [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
     render_mem_bar "$_sb_gomem"
     _mux_badge="${C_D}无 VLESS${C_N}"
-    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -q '|vless|'; then
+    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -Fq '|vless|'; then
         if json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
             _mux_badge="${C_Y}○ 未全开${C_N}"
         else
