@@ -4546,18 +4546,29 @@ warp_install_body() {
     fi
     sleep 2
     _warp_install_slot=1
+    _warp_ok_count=0
+    _warp_failed_slots=""
     while [ "$_warp_install_slot" -le 3 ]; do
         _warp_install_iface=$(warp_interface_name "$_warp_install_slot")
-        if ! warp_verify_install_slot "$_warp_install_slot"; then
-            rm -f "$_warp_tmp"
-            warp_cleanup_interfaces
-            err "❌ $_warp_install_iface 尚未通过 WARP 出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
-            warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
-            warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
-            return 1
+        if warp_verify_install_slot "$_warp_install_slot"; then
+            _warp_ok_count=$((_warp_ok_count + 1))
+        else
+            _warp_failed_slots="${_warp_failed_slots:+${_warp_failed_slots} }${_warp_install_iface}"
+            _warp_fail_ep=$(warp_account_value "$_warp_install_slot" '.endpoint // empty' 2>/dev/null || true)
+            [ -n "$_warp_fail_ep" ] || _warp_fail_ep=$(warp_initial_endpoint "$_warp_install_slot")
+            warp_update_account_state "$_warp_install_slot" "$_warp_fail_ep" 2 0 0 2>/dev/null || true
+            warn "⚠️ $_warp_install_iface 暂未通过验证，将先接入其余可用通道，交由后台保活静默修复"
         fi
         _warp_install_slot=$((_warp_install_slot + 1))
     done
+    if [ "$_warp_ok_count" -eq 0 ]; then
+        rm -f "$_warp_tmp"
+        warp_cleanup_interfaces
+        err "❌ 3 路 WARP 接口均未通过出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
+        warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
+        warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
+        return 1
+    fi
     if ! warp_install_service; then
         rm -f "$_warp_tmp"
         return 1
@@ -4582,7 +4593,12 @@ warp_install_body() {
     rm -f "$WARP_PAUSE_FLAG"
     warp_write_fallback_state "warp" 0 0 0 || true
     command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "wg"
-    info "✅ 三路内核态 WARP 已接入 sing-box，节点流量现由 URLTest 自动择优"
+    if [ "$_warp_ok_count" -eq 3 ]; then
+        info "✅ 三路内核态 WARP 已接入 sing-box，节点流量现由 URLTest 自动择优"
+    else
+        info "✅ 已接入 ${_warp_ok_count}/3 路内核态 WARP 并启动后台保活，节点流量现由 URLTest 自动择优"
+        warn "⏳ 未就绪通道 (${_warp_failed_slots}) 将由 sbox-warp-keepalive 在后台静默轮换端点并自动补齐。"
+    fi
     warn "旧 warp 接口及其系统策略路由保持原样，可在验证新出口后再单独退役。"
 }
 
@@ -8077,40 +8093,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBlUURvWWNGeElVYnUvRzVh
-OEVQSmNRIDE0CjBEeW0rYkU0a05WS0tsb2F1ZmxZVFQ4QlhYZW41bWwvMnlkY1V3
-ZGxabkEKLS0tIGs2ZXVjWVlWcVVPay9CZXJVaGhmcXZvUnVKY2hlR1Q0VUZDQUI1
-eGo0WncKglx8U9ilsHTFefdUzVcV/hTULGMAR2GCU4MaJleVvyL59+Atuy8I00YH
-B7mM8xLP/pizdD91PF86jYAqD3wHMl7jrS+9mINlv1go47ZfNBRwxbB6lFDHvm5I
-CyS5c0n2lL4zveyAowBjLQLgrxdPbeRNSzga1Sjwgba3dUGfG/xU9oqBC9kf7zE+
-pfYYquxSHSw+1MgZnw3OExUJgtP0NylCY3S0o+j2xBu17ZqlgeDrm0yjPEJsQ8fA
-d5uMj8OKWr90ZmKF01aZziDgmFZ6j8bMhUXDBPLH8c0Ok4qxPzXeNx3pzjOa8t8/
-71zXqWVV3ux8mNPrAdcBhnf4K9K/FVTsxFYv2WZP0t8FFjod08eMFdOO0eBf+wE5
-59ZsFLLaUumBfH5u67LFiB2nqEHKADjBeG6BcZ81WPwnDB3YhNDvoxgTNqWxyOS3
-TLEC6q6X9DLqzonsnY1KiYARxjh4FpBGYmmFAXQXlwW5Hf0L9vPLzSP9egZm72T5
-TjXe57BReyUxlad9KjIIWDFNWSv5yCQh/zpLZTDPX2G0ABsiT/p4pIEewRnynfFq
-uGPIBo5nlS5gpz0ay6lMAdXINeAFUahFMAQYs8zF3sSF6vvmF3bBWX4l6DCFCTGT
-CCpfZBNLCITmgew3NIFrubohfyO/698J7BqoJFxR2jq+x1YVk9U57jMhRydxZZvP
-yZMEFjjiwPokV8DbpyyvOvvM7biwXYxlKFlMcgpSM22OsabmbXINOh3riCu83SSh
-TP9XVjybIHkdNgHShOsweDULxfSTZ7kIaTDBVT3qI+oWdBJhoB/ZcYENIYvoOVbz
-alGhixLgMFHz56oPeNpZPdnVAc1Uyz96EQY40TpgxxJtCFL4Vu5jyxW+xi501fF+
-tzbA+zrVTqUmo0K33W/SHpeQzUHk37YZq+8Vf3s+w3ywt65sWFYwJmL5MCnt29wL
-zBVFyixiV/KQkWwyOLve4K87o2eWd2Zr/sifRa+p5zPgXAIQHe2kH52NRCH49pYh
-ITCTwhYT2I2T56yOVnR9n1XuBy48sdmnR4KtMqg3Rljj7Y41hTlCGNrkRy5XMFMs
-sVbwFycACsgGGyIzfNzqz6h8Rv+5O7Cb8L/7nZOqvvfIuYfZ11bKz6DVZKa7PNuI
-+HwDw6QSaCQoBU6TCNAhSBv9DAM5or5yaFa+zqdXgwu5gkeVh+9vVsmb9uUIzVvU
-ZpNv5EsRE/H8bIQfPM3r4M80hUXsmgtfyMnWH870StmSUm6cWdAy6ToWTbBGCudE
-paNNPE+wtiWZ7LPEsjaSoSC3+Y1XfRxngxpkSEzkJ/xtr6Jsa8FIX5cOjS9sIdkF
-VJK6NOJ5w1Ufa69YdpPvSketKZdzxAHReEqmcJ5/yxQprLM1DdE4Y+Z7z6X30B82
-K5T2q9pc+twTluzCkakjHxvfQFpIFXDJQdbY8ey9m1/n4gt7bIXdefQo+dVDMBz7
-SeAuqUFbDOln6/d0bOM1IYhuB9jq2SBRLB5FwD7dDywrHJR7f6qlWGLv3gFWsDbL
-VHZ8+xfAeuKAEMfP4U9NIb8A4k1r50iMQXaUj4TXmQF2XftZzgopU5CtKiLDGjHu
-sMHowRx/gO0kf84jB35gyonthV8TvLF7dFSeaohPODN2+Ak26EpBaWMsioPj28e5
-raNvxXGHALxF5wseJ8PKKXkcEhQjlcvNFD96waM6SHcGAJQwPgV1L6Pzrh2KsC2c
-rhf7YJe651Cea9osMppxjO3jTeXJhRe847gMRMluw4cW2KiZbkWI12gONzjzbDyI
-KWgkq8NQw28r0+a+crMgGHlaHvm/DiVH/0xTCGQoIhvS3dkAx/l0l+bETV41MDQr
-Dn81DrQtDZWRKCJJlW50Hx+7oXk6QFLMxv7AzTvhEV/sNNzi1x9BfH+XXfTmALoQ
-xhC/+TmCR3SGVMmxGHzylBV0jlUU
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCB3ajdyWXdweEV1WjZwb3RY
+b3dObk5BIDE0CnRWMUFBdVN2cEhZUTc0SzVwbGY4eHMvTjBHZElIc3JLTlRuVUdx
+cWxTbE0KLS0tIExpUUlzU1hPc3M4ZzFaMGkrTGIvK0NYSDRWekI3T3VvcldybGw0
+cWlTUjAKFM+ZwRYjFhm+lOGY8w+y6om0Pz7fDh8cfCKc4s5l29TBBmvddPNTxwF/
+8cFXCq3nQP+TufRhhoN3t4MG06+vmsm4iDzCTLj9RvKD1RfLvw5adkNIzJ0C1cII
+eGwXbUGYJkO9gYuYqz5UrzwFIuFiWKaZ1I90YpN3NMFf4hyxR2plEcwQjqD/SQs6
+1GwedwMEpBCAoGfqFnZlqSfWzFLwseoHAbEks1OnqYR8eIVxACdyF1GhkuDx3Ex4
+FMiSHYn3gwTnzTgi79M2R9kmj71HIKOxNfElStQC8cNgSx1/GHXZ3k4PHrqQMY0f
+EiAbsKkL2SePWZ/HxYYNEPKAk+MzJ4SKhjqG5HlycOCCpOFPG3nz7RpJyqvoxSj4
+/5HV2Mui4CEAN/KUaJElbmI+7ajOvSc8C7b7e6ue8SZMiAedvWvenMEVwvzm54JC
+gfN6KjdZkg17JoAcnQssCSwwdKF9EkMM+IY6W4hIToaF3dyzD8zsNZdtQdyQsnbR
+vaHbNZmO3+qNlS9+Lm0ynNTHRgMB2/z3HYqaGZXArxkmIxj+h/BL1H5+H/Hpt2tX
+585z1lsHXFz99id023ygP/KCWJouce/CxI03fylGVr4GgtmcGhRzh9yhGm2V5GzF
+DsfVrZXfamM3s+XohsgoKB7IQGljlGfxZIohXTOq+ohcBK4JpIbSfQBS+Bejy2wa
+B9AWhEqNATgnoIb53dw+VQt6envBExdBmo1kB75nMV/ZTgoFV3zpTsItxBMinenp
+KOHJmS+Ts+Jhu49Vywu0jm3q2zB7QFpa35WuzTIZ6s/AS1l92UQY+WswGiUb2lwB
+N0RyYltFuYsp4V7c8s80c6kBO9FsOQcuoxjVwSY7PveScGAos4APvOUUoJMhsg9R
+jGJ8zifjdu8JihBYyuPy2lfsfcvuOi7sq6/S9yKgoK5tcmSeoOU3x0dSWWbpVS8R
+q1GTxVd9Qmo61mwnqoxSNWUt+7lN+xqeqLZE4kVuNN/Z+QpltWEQgA7Z9Zbx4P8g
+UKGDxkHmIdhd25oAR/8UUnCP6okW6Le3Uzk9WUVxo8UPYhlveOs3HFP85VYMGlhS
+hgyNwRrZDU6PlFBLHoctXPvRnbpnYJk3UjF15Y4QzTIt2vGhjk6MW9RfVQTVg8fQ
+glXyf2AB0htxQp9OhPBj3oqZMUDnX9fiEInmvAp/tf4Ke5lxisBFQzEgHy79t5ON
+Xv77SBEQQuNRDiFu7pp8uxf09+7BpOJAwjAF5xsPwtdnvlREZZ8GhTWJO1u1BG3x
+TWagK+l2eeg03E8mzqKeJK6RyQ08aco5on4OezIdGLrRfvcVM+y+uHteTUQB0tWI
+I7gxeFA/XkEEfY5nPeK0wMHQ6eqrjWCoQLr3PEDPJ4o8T5j7ugbvhmlor5XZE4SW
+uPDDoYNBOBRPAja3IP2FvH++c7waLtZ52TBB6NVdTn3Xn7Catpzpk+oEsPIcNAxU
+blRH/5Fd6/QR7EaHchMqVkXBhVDQp5XvoqFv/nKefeFMssE57Fkty4cWQT85AJ+t
+//Uzaz/M6qeKLwq5Jju5sYidTCxHBGx/w3Guv7S73P32y9Ze7c37xIapR7g1IUOf
+cbBzA/+slTyzE4HP1Q20de3hfMeQb+GzUGq0eE1Lx6ZAoDtGsoiAbeu7RXtDMCS1
+nNaKI3qvNIgaKveafGywPPnKS4O9WMa+CMqdaYXsVEdPK1ndmAkukugOZRcZG5Kl
+8hVc2EEUiNCi58KycnIlkPEyL5YDb4/mFO2AgAg16/h5ZoMne5naQI9Q9qwL7Knr
+TpB3M+vhDGJ/fy4HUIl4MJi+qD8slNETG8xn6oYc51SrqDTrZy1UZM+nkNL0rpQH
+HuiI3sJtxDhyBNh+t3GcQ9Cf2safwOYNvJGje9+eWMLkz9UNQhmnkafBq8sXM8Sz
+GC0OlQiCvZAFASOVGAvyaHFcz3H5
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -8256,8 +8272,17 @@ show_header() {
     _sb_gomem=""
     [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
     render_mem_bar "$_sb_gomem"
-    printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
-        "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
+    _mux_badge="${C_D}无 VLESS${C_N}"
+    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -q '	vless	'; then
+        if json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
+            _mux_badge="${C_Y}○ 未全开${C_N}"
+        else
+            _mux_badge="${C_G}● 已开启${C_N}"
+        fi
+    fi
+    printf '  %b服务%b %b\n' "$C_D" "$C_N" "$STATUS"
+    printf '  %b策略%b %b%s%b  %b|%b  %bMUX%b %b\n' \
+        "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$_mux_badge"
     menu_section "主机公网出口"
     printf '  %bIPv4%b %b%s%b  %b|%b  %bIPv6%b %b%s%b\n' \
         "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
