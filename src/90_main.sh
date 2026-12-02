@@ -139,7 +139,7 @@ show_header() {
     [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
     render_mem_bar "$_sb_gomem"
     _mux_badge="${C_D}无 VLESS${C_N}"
-    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -q '|vless|'; then
+    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -Fq '|vless|'; then
         if json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
             _mux_badge="${C_Y}○ 未全开${C_N}"
         else
