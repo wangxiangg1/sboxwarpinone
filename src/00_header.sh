@@ -2,14 +2,14 @@
 # SBOX_MENU_SCRIPT_MARKER (请勿删除此行：用于识别 /usr/local/bin/sbox 是管理脚本而非二进制)
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
-# 仓库项目: xray-warp-node 本地免密版 (全合一单文件版，支持内核态/MASQUE WARP 与免密内置 Origin TLS 证书)
-# 版本    : 1.2.15
+# 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
+# 版本    : 1.2.16
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
 #   - 轻量 JSON 引擎：优先复用系统已有 python3 或 jq，均无时自动安装极轻量 jq (~1MB)
 #   - 小内存容器保护：OpenRC / systemd 自动按容器内存上限配置 GOMEMLIMIT
-#   - 免密 Origin TLS：内置 189009.xyz Cloudflare Origin 证书，无需输入密码即可直接启用
+#   - 加密 Origin TLS：支持内嵌经 age 加密的 Cloudflare Origin 证书，选定启用时提示输入口令解锁
 #   - 双模 WARP 出口：支持「三路内核态 WireGuard UDP（默认）」与「WARP MASQUE (usque) 单路/双路热备」自由切换
 #   - 配套完整生态：Reality SNI 探活优选池、CF 测速
 # 文件布局:
