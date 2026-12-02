@@ -138,8 +138,17 @@ show_header() {
     _sb_gomem=""
     [ -n "$_sb_file" ] && _sb_gomem=$(_svc_read_var "$_sb_file" "GOMEMLIMIT" 2>/dev/null || true)
     render_mem_bar "$_sb_gomem"
-    printf '  %b服务%b %b  %b|%b  %b策略%b %b%s%b\n' \
-        "$C_D" "$C_N" "$STATUS" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N"
+    _mux_badge="${C_D}无 VLESS${C_N}"
+    if [ -f "$CONF_FILE" ] && json_exec list "$CONF_FILE" 2>/dev/null | grep -q '	vless	'; then
+        if json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
+            _mux_badge="${C_Y}○ 未全开${C_N}"
+        else
+            _mux_badge="${C_G}● 已开启${C_N}"
+        fi
+    fi
+    printf '  %b服务%b %b\n' "$C_D" "$C_N" "$STATUS"
+    printf '  %b策略%b %b%s%b  %b|%b  %bMUX%b %b\n' \
+        "$C_D" "$C_N" "$C_W" "$(strategy_label "$STRATEGY")" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$_mux_badge"
     menu_section "主机公网出口"
     printf '  %bIPv4%b %b%s%b  %b|%b  %bIPv6%b %b%s%b\n' \
         "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"

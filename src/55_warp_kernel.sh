@@ -1276,18 +1276,29 @@ warp_install_body() {
     fi
     sleep 2
     _warp_install_slot=1
+    _warp_ok_count=0
+    _warp_failed_slots=""
     while [ "$_warp_install_slot" -le 3 ]; do
         _warp_install_iface=$(warp_interface_name "$_warp_install_slot")
-        if ! warp_verify_install_slot "$_warp_install_slot"; then
-            rm -f "$_warp_tmp"
-            warp_cleanup_interfaces
-            err "❌ $_warp_install_iface 尚未通过 WARP 出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
-            warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
-            warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
-            return 1
+        if warp_verify_install_slot "$_warp_install_slot"; then
+            _warp_ok_count=$((_warp_ok_count + 1))
+        else
+            _warp_failed_slots="${_warp_failed_slots:+${_warp_failed_slots} }${_warp_install_iface}"
+            _warp_fail_ep=$(warp_account_value "$_warp_install_slot" '.endpoint // empty' 2>/dev/null || true)
+            [ -n "$_warp_fail_ep" ] || _warp_fail_ep=$(warp_initial_endpoint "$_warp_install_slot")
+            warp_update_account_state "$_warp_install_slot" "$_warp_fail_ep" 2 0 0 2>/dev/null || true
+            warn "⚠️ $_warp_install_iface 暂未通过验证，将先接入其余可用通道，交由后台保活静默修复"
         fi
         _warp_install_slot=$((_warp_install_slot + 1))
     done
+    if [ "$_warp_ok_count" -eq 0 ]; then
+        rm -f "$_warp_tmp"
+        warp_cleanup_interfaces
+        err "❌ 3 路 WARP 接口均未通过出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
+        warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
+        warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
+        return 1
+    fi
     if ! warp_install_service; then
         rm -f "$_warp_tmp"
         return 1
@@ -1312,7 +1323,12 @@ warp_install_body() {
     rm -f "$WARP_PAUSE_FLAG"
     warp_write_fallback_state "warp" 0 0 0 || true
     command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "wg"
-    info "✅ 三路内核态 WARP 已接入 sing-box，节点流量现由 URLTest 自动择优"
+    if [ "$_warp_ok_count" -eq 3 ]; then
+        info "✅ 三路内核态 WARP 已接入 sing-box，节点流量现由 URLTest 自动择优"
+    else
+        info "✅ 已接入 ${_warp_ok_count}/3 路内核态 WARP 并启动后台保活，节点流量现由 URLTest 自动择优"
+        warn "⏳ 未就绪通道 (${_warp_failed_slots}) 将由 sbox-warp-keepalive 在后台静默轮换端点并自动补齐。"
+    fi
     warn "旧 warp 接口及其系统策略路由保持原样，可在验证新出口后再单独退役。"
 }
 
