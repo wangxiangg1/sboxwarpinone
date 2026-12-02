@@ -340,6 +340,22 @@ elif op == "diff_warp_rules":
     qa = {"dns": a.get("dns") or {}, "rules": (a.get("route") or {}).get("rules") or []}
     qb = {"dns": b.get("dns") or {}, "rules": (b.get("route") or {}).get("rules") or []}
     sys.exit(0 if qa == qb else 1)
+elif op == "mux_pending":
+    cfg = load(args[0])
+    for ib in cfg.get("inbounds", []):
+        mx = ib.get("multiplex")
+        if ib.get("type") == "vless" and not (isinstance(mx, dict) and mx.get("enabled") is True):
+            sys.exit(0)
+    sys.exit(1)
+elif op == "enable_mux":
+    cfg = load(args[0])
+    for ib in cfg.get("inbounds", []):
+        if ib.get("type") == "vless":
+            mx = ib.get("multiplex")
+            mx = mx if isinstance(mx, dict) else {}
+            mx["enabled"] = True
+            ib["multiplex"] = mx
+    save(args[1], cfg)
 elif op == "list":
     cfg = load(args[0])
     for i, ib in enumerate(cfg.get("inbounds", [])):
@@ -381,6 +397,7 @@ elif op == "add_ws":
         "listen_port": port,
         "users": [{"uuid": uuid}],
         "transport": tr,
+        "multiplex": {"enabled": True},
     })
     save(out, cfg)
 elif op == "add_reality":
@@ -402,6 +419,7 @@ elif op == "add_reality":
                 "short_id": [sid],
             },
         },
+        "multiplex": {"enabled": True},
     })
     save(out, cfg)
 elif op == "add_hy2":
@@ -636,7 +654,8 @@ PY
                   .inbounds = ((.inbounds // []) + [{
                     type: "vless", tag: $tag, listen: "::", listen_port: $port,
                     users: [{uuid: $u}],
-                    transport: {type: "ws", path: $cp, max_early_data: $med, early_data_header_name: "Sec-WebSocket-Protocol"}
+                    transport: {type: "ws", path: $cp, max_early_data: $med, early_data_header_name: "Sec-WebSocket-Protocol"},
+                    multiplex: {enabled: true}
                   }])
                 ' "$1" > "$6"
             else
@@ -644,7 +663,8 @@ PY
                   .inbounds = ((.inbounds // []) + [{
                     type: "vless", tag: $tag, listen: "::", listen_port: $port,
                     users: [{uuid: $u}],
-                    transport: {type: "ws", path: $cp}
+                    transport: {type: "ws", path: $cp},
+                    multiplex: {enabled: true}
                   }])
                 ' "$1" > "$6"
             fi
@@ -654,9 +674,24 @@ PY
               .inbounds = ((.inbounds // []) + [{
                 type: "vless", tag: $tag, listen: "::", listen_port: $port,
                 users: [{uuid: $u, flow: "xtls-rprx-vision"}],
-                tls: {enabled: true, server_name: $sni, reality: {enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $priv, short_id: [$sid]}}
+                tls: {enabled: true, server_name: $sni, reality: {enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $priv, short_id: [$sid]}},
+                multiplex: {enabled: true}
               }])
             ' "$1" > "$8"
+            ;;
+        mux_pending)
+            jq -e '
+              [(.inbounds // [])[] | select((.type // "") == "vless" and ((if (.multiplex | type) == "object" then (.multiplex.enabled // false) else false end) != true))] | length > 0
+            ' "$1" >/dev/null 2>&1
+            ;;
+        enable_mux)
+            jq '
+              .inbounds = ((.inbounds // []) | map(
+                if (.type // "") == "vless" then
+                  .multiplex = ((if (.multiplex | type) == "object" then .multiplex else {} end) + {enabled: true})
+                else . end
+              ))
+            ' "$1" > "$2"
             ;;
         add_hy2)
             if [ -n "$7" ]; then

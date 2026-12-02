@@ -491,6 +491,28 @@ check_and_migrate_services() {
     _cm_need_ut=0
     _cm_need_dw=0
 
+    # 0. VLESS 入站服务端 multiplex 默认开启（升级后自动切换，无需确认；是否使用 mux 由客户端决定）
+    #    必须先于后续 config.json 对账执行，避免对账临时文件基于旧配置覆盖本次改动
+    _cm_mux_restart=0
+    _cm_mux_err=0
+    if [ -f "$CONF_FILE" ] && json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
+        info "🔄 检测到 VLESS 入站未开启服务端 multiplex，正在自动切换为默认开启..."
+        _cm_mx_tmp="${CONF_DIR}/config.mux.mig.$$"
+        if json_exec enable_mux "$CONF_FILE" "$_cm_mx_tmp" >/dev/null 2>&1 \
+            && [ -s "$_cm_mx_tmp" ] \
+            && "$CORE_BIN" check -c "$_cm_mx_tmp" >/dev/null 2>&1; then
+            cp -a "$CONF_FILE" "${CONF_FILE}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+            ls -1t "${CONF_FILE}".bak.* 2>/dev/null | sed -n '6,$p' | xargs -r rm -f 2>/dev/null || true
+            cat "$_cm_mx_tmp" > "$CONF_FILE" && rm -f "$_cm_mx_tmp"
+            info "✅ VLESS 入站已开启 multiplex（客户端开启 mux 即生效，未开启则保持普通连接）"
+            _cm_mux_restart=1
+        else
+            rm -f "$_cm_mx_tmp"
+            warn "⚠️ 开启 VLESS multiplex 失败（配置校验未通过），已保留原 config.json"
+            _cm_mux_err=1
+        fi
+    fi
+
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
     if [ -f "$_cm_sb_file" ]; then
@@ -624,8 +646,12 @@ check_and_migrate_services() {
 
     if [ -z "$_cm_diffs" ]; then
         [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+        if [ "$_cm_mux_restart" -eq 1 ]; then
+            restart_and_check || return 1
+            return "$_cm_mux_err"
+        fi
         info "✅ 服务模板已是最新，无需重启"
-        return 0
+        return "$_cm_mux_err"
     fi
 
     warn "⚠️ 检测到旧版服务模板参数差异："
@@ -634,11 +660,14 @@ check_and_migrate_services() {
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
             [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+            [ "$_cm_mux_restart" -eq 1 ] && { restart_and_check || true; }
             info "ℹ️ 已跳过服务模板同步"
             return 1
             ;;
     esac
 
+    _cm_err="$_cm_mux_err"
+    [ "$_cm_mux_restart" -eq 1 ] && _cm_need_sb_restart=1
     if [ "$_cm_need_sb" -eq 1 ]; then
         info "🔄 正在同步 sing-box 服务模板..."
         write_service || _cm_err=1
