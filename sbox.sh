@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.14"
+SCRIPT_VERSION="1.2.15"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -838,6 +838,22 @@ elif op == "diff_warp_rules":
     qa = {"dns": a.get("dns") or {}, "rules": (a.get("route") or {}).get("rules") or []}
     qb = {"dns": b.get("dns") or {}, "rules": (b.get("route") or {}).get("rules") or []}
     sys.exit(0 if qa == qb else 1)
+elif op == "mux_pending":
+    cfg = load(args[0])
+    for ib in cfg.get("inbounds", []):
+        mx = ib.get("multiplex")
+        if ib.get("type") == "vless" and not (isinstance(mx, dict) and mx.get("enabled") is True):
+            sys.exit(0)
+    sys.exit(1)
+elif op == "enable_mux":
+    cfg = load(args[0])
+    for ib in cfg.get("inbounds", []):
+        if ib.get("type") == "vless":
+            mx = ib.get("multiplex")
+            mx = mx if isinstance(mx, dict) else {}
+            mx["enabled"] = True
+            ib["multiplex"] = mx
+    save(args[1], cfg)
 elif op == "list":
     cfg = load(args[0])
     for i, ib in enumerate(cfg.get("inbounds", [])):
@@ -879,6 +895,7 @@ elif op == "add_ws":
         "listen_port": port,
         "users": [{"uuid": uuid}],
         "transport": tr,
+        "multiplex": {"enabled": True},
     })
     save(out, cfg)
 elif op == "add_reality":
@@ -900,6 +917,7 @@ elif op == "add_reality":
                 "short_id": [sid],
             },
         },
+        "multiplex": {"enabled": True},
     })
     save(out, cfg)
 elif op == "add_hy2":
@@ -1134,7 +1152,8 @@ PY
                   .inbounds = ((.inbounds // []) + [{
                     type: "vless", tag: $tag, listen: "::", listen_port: $port,
                     users: [{uuid: $u}],
-                    transport: {type: "ws", path: $cp, max_early_data: $med, early_data_header_name: "Sec-WebSocket-Protocol"}
+                    transport: {type: "ws", path: $cp, max_early_data: $med, early_data_header_name: "Sec-WebSocket-Protocol"},
+                    multiplex: {enabled: true}
                   }])
                 ' "$1" > "$6"
             else
@@ -1142,7 +1161,8 @@ PY
                   .inbounds = ((.inbounds // []) + [{
                     type: "vless", tag: $tag, listen: "::", listen_port: $port,
                     users: [{uuid: $u}],
-                    transport: {type: "ws", path: $cp}
+                    transport: {type: "ws", path: $cp},
+                    multiplex: {enabled: true}
                   }])
                 ' "$1" > "$6"
             fi
@@ -1152,9 +1172,24 @@ PY
               .inbounds = ((.inbounds // []) + [{
                 type: "vless", tag: $tag, listen: "::", listen_port: $port,
                 users: [{uuid: $u, flow: "xtls-rprx-vision"}],
-                tls: {enabled: true, server_name: $sni, reality: {enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $priv, short_id: [$sid]}}
+                tls: {enabled: true, server_name: $sni, reality: {enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $priv, short_id: [$sid]}},
+                multiplex: {enabled: true}
               }])
             ' "$1" > "$8"
+            ;;
+        mux_pending)
+            jq -e '
+              [(.inbounds // [])[] | select((.type // "") == "vless" and ((if (.multiplex | type) == "object" then (.multiplex.enabled // false) else false end) != true))] | length > 0
+            ' "$1" >/dev/null 2>&1
+            ;;
+        enable_mux)
+            jq '
+              .inbounds = ((.inbounds // []) | map(
+                if (.type // "") == "vless" then
+                  .multiplex = ((if (.multiplex | type) == "object" then .multiplex else {} end) + {enabled: true})
+                else . end
+              ))
+            ' "$1" > "$2"
             ;;
         add_hy2)
             if [ -n "$7" ]; then
@@ -1899,6 +1934,28 @@ check_and_migrate_services() {
     _cm_need_ut=0
     _cm_need_dw=0
 
+    # 0. VLESS 入站服务端 multiplex 默认开启（升级后自动切换，无需确认；是否使用 mux 由客户端决定）
+    #    必须先于后续 config.json 对账执行，避免对账临时文件基于旧配置覆盖本次改动
+    _cm_mux_restart=0
+    _cm_mux_err=0
+    if [ -f "$CONF_FILE" ] && json_exec mux_pending "$CONF_FILE" >/dev/null 2>&1; then
+        info "🔄 检测到 VLESS 入站未开启服务端 multiplex，正在自动切换为默认开启..."
+        _cm_mx_tmp="${CONF_DIR}/config.mux.mig.$$"
+        if json_exec enable_mux "$CONF_FILE" "$_cm_mx_tmp" >/dev/null 2>&1 \
+            && [ -s "$_cm_mx_tmp" ] \
+            && "$CORE_BIN" check -c "$_cm_mx_tmp" >/dev/null 2>&1; then
+            cp -a "$CONF_FILE" "${CONF_FILE}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+            ls -1t "${CONF_FILE}".bak.* 2>/dev/null | sed -n '6,$p' | xargs -r rm -f 2>/dev/null || true
+            cat "$_cm_mx_tmp" > "$CONF_FILE" && rm -f "$_cm_mx_tmp"
+            info "✅ VLESS 入站已开启 multiplex（客户端开启 mux 即生效，未开启则保持普通连接）"
+            _cm_mux_restart=1
+        else
+            rm -f "$_cm_mx_tmp"
+            warn "⚠️ 开启 VLESS multiplex 失败（配置校验未通过），已保留原 config.json"
+            _cm_mux_err=1
+        fi
+    fi
+
     # 1. 检查 sing-box 服务模板（仅改服务模板与自启，不触碰 config.json）
     _cm_sb_file=$(_svc_file_path "sing-box")
     if [ -f "$_cm_sb_file" ]; then
@@ -2032,8 +2089,12 @@ check_and_migrate_services() {
 
     if [ -z "$_cm_diffs" ]; then
         [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+        if [ "$_cm_mux_restart" -eq 1 ]; then
+            restart_and_check || return 1
+            return "$_cm_mux_err"
+        fi
         info "✅ 服务模板已是最新，无需重启"
-        return 0
+        return "$_cm_mux_err"
     fi
 
     warn "⚠️ 检测到旧版服务模板参数差异："
@@ -2042,11 +2103,14 @@ check_and_migrate_services() {
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
         n|N)
             [ -n "${_cm_dw_tmp:-}" ] && rm -f "$_cm_dw_tmp"
+            [ "$_cm_mux_restart" -eq 1 ] && { restart_and_check || true; }
             info "ℹ️ 已跳过服务模板同步"
             return 1
             ;;
     esac
 
+    _cm_err="$_cm_mux_err"
+    [ "$_cm_mux_restart" -eq 1 ] && _cm_need_sb_restart=1
     if [ "$_cm_need_sb" -eq 1 ]; then
         info "🔄 正在同步 sing-box 服务模板..."
         write_service || _cm_err=1
@@ -7930,40 +7994,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBURkV6RVhMbzRZYjdCSnJX
-ZzIya25BIDE0CnUrTDRKRWdXRlM1ZkJRTTdGVTBJSnprYUlRK3BReU1zbzIvUyth
-ZE5hL2sKLS0tIEsxN1Y1UElKQjNqekVCM01FR2doeDArdjFqS0ZRNzltNkNVd2t3
-UEFhMzAKhKlK2uNc8gqsbSabS6ppI5k+6TM5uBTO0uTerqw++5M+tXFm0gTll2uJ
-vXrjTP4naU086troUgQ2SbeJMZE/xrDtzm7wXEZgpyUqTfLt+lgc3Dvhkvkkku//
-we8Yjsr+X0t60BvcagTHCzPCHNsJROskB1f9jZHyKT7e9faUUSW0UA5zQDvnDKXA
-L20MtBbife7GBMy0mL7cpxAJMJ+wcFEO1QoJ9+rmsZ804XrVAfRd/oRzK8RaUa9n
-kwMg2w5LRGvuMnYhq41rYRmBEFLFzXWy/aYH/JOjtqO3iak9i9DCwjaOEPmyBAQH
-erLvaPET6WfpbK+lNLZXy+Q0XbdtPL6j0ATnquodLX+/CRs9mnLWWTVfafXk0dAv
-CjaUhElCXDXHfVWgHMiY7iaV6g1bn5ee+6iL4X8Jivzi5pkicNyOpfrlrxmtRvdu
-ob5aDjIZCy5Zb9qKVzsZM5Cj3OoCk4XYq7YesG8tRzyVS5u1gAH+hhi7QCGYA86P
-QcHl65iSILVpJjtO7krxfTyxpZcd9tHPv+C9xaUlzZCd5f55x5VXT56pI5HsUD/S
-tXeeFrl3k/KQLaoS1iutQBc4f3xLsGy61zT0bmsCl47l4kUmeuqtgDcWQt3jtKb8
-/7a1ALTjh1b9AzswA3NKAu8mPeli68MGzwXsQSMAGSvI9HcbpAcSQwiFJwMtyjch
-Z3UGYn5w0Pgcs0hZMXbSANNZ4JzJ2FXLNlqYDlEL+9wQaTa3bzJ0UCWQdhZb3+Z1
-bLOr5rJ5pge/PddsfDqRA2JeteJh1GKytytdFmN/lHiBcxK4+LJ0cdr0XyVHIssu
-m0UWnzFRc7bCLSf0apbitOkK/67OnXyAFX5aIp/PTW/Pe4p2btUNGczy6qSuPzej
-9x3K71RJKKqvGkivXzgrii5QA/1MHB53xpZOQibzMN28/mvM2ClQzZ58KCi6wn/f
-UE7zFxSrJKMn1h6+yu4afEKf+4wGCRMoAD96s1fSKk+A83o40P9Q06+0ScQsiok+
-1oGgH3su4cjNdyRlVUhr0Pp2+V/vhIO0ryj4jmoVDg8XaSXIbYbpfbATpVvTTwgl
-wuUU9kAAc818auI5bITcS23tQTcEMHWu0xq1Y0FyzokLSEDfLSOJhTzixXv9HmrB
-haWPbYoBhtn2G2AgsFtFzT4MEsmt0+G7sdSYYI1UPxqtFtKCA6BzXxEqWJVR6+nC
-khU3MADNRV6ZBuNaCP1QWLfZnDK4NIYjfhlgkDbMByYGb4CxrX5ZdCtH4IVVeWPm
-MPUdcVs0t44kWZDiKDoMsHPLvcMVqT8SYSKLvTU5fQfzBK1Q86wPxBg79EAaZ8GG
-VLjrZj534UEbYFlO1CUkxJq9zapSYmB1FmIc778gtCMIK6YQ5j6LVYMOBc+YUgY6
-AZlmhHe01ug948YpzsuInw0/Of/6cHKi5ySH+MJpOzvhh3KRLfjWXpIuv9zrZph/
-edd6tEztCvFsAg1OGDEqew0f4TcZBDrjxlWTjexMVu8Voj4rEXl32zG9HMXRmzlw
-DJCj2VikDcOGoX/6IccJVYjajuSrvNLWIrBT5p60NeBaxSNTK10jhO2lc1Ey4Kd5
-8/fbBy4lEnSp5L1PF9jEPIOuC0bnQUSQYGAE9S2Rp0fB1QQyXi7a1XgYQ1P4jMrQ
-m831UNV20vpDIdH/uQ0eGRmq8AjRZp8L0MWA9x+BJgaCxyzqjBq9+mVWm5IlLOSj
-1pCGcMUNUSYTVTNTDzaYAW4kfYKeO2fWI44AxeGuHRQbEH8bE/JV20mBaBHVl0AL
-ACbs9/y4L+NVmkq15W3/R+U8d/qHMR9ObYvt+5g9DWyXmPyyeM8cm1KXHHcGqLwZ
-uIVEUu2oRstSQ2+WDD1PHOToRTXEJkm3T7iCFSwNlcPQUHLU9kc21kEPCLwHnYf8
-e024tvwXhUtv4EzDtjd9+d2XO8t5
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBNOEEvVDIzalVzaHBXRG82
+dGhNYkZnIDE0Ck90SjZYU1V3K3MzcWxzd25NSjJSMWNmQUN4Rkt2TVM0TXdkeUx3
+dmZIUTgKLS0tIGhzY1RsWUR4QlRTbTBxT3hoaFNzcUVpSnVFYkc1aDRHUG9nU0U3
+cGdRNWsKv1ZfTxqwgCf6cnJ5OFyEmyLNfu5zGdhJGOSwBXu2eabBMXXIAzS9A5ij
+VhllyKnuSuTfVYgasdVLF447rjOH8IHXc4tughstVywtUJ4GRmo3Vx7AeQHN5APO
+1bLFbdkU8fkgS7Vt/3nS/vpD9HIqIaZk8HjJ2zkUXJ9M04RDuGbeeP6w16/WBRRe
+z3AQ2cuF4gOBkKCLv5ai4jop1GfVASx/RjZ38oZSTiMGaayE/9eCE8omDQIfIj1R
+zfjInjfnD+H9q0WjQff5XnnvFGkArangR+9ekmLT5TRC0x4N0EcIh5dbFBrxTE6N
+/p1fxkXmiviaijt4/nbZx2ry+NR0fIrIX9X+TXusZy2ct5sY2G73iBQ8LKGMb42w
+uE47u/2bFqOf+aYFcbStU8rIytxHJ2JFSgwXfRo84ZWXQ2ctF3D8wPbwpY1SMW9o
+o0nIUFs4lOIMaJSo31RNiF1DK0Af1cylJB9NLrbEI4hs4dnd32vUIvhWM27rHNMN
+BK+N3WOBwJlLzjqyVPaNnQAHWtUhiMlUoT1FqxhMemK8BKWCb5rNtuL7a1ma58TN
+8Fp1LzuYUa2qB31xjiil5Mj7zf7uckDaOlfsifkdu4CSCDcxoKsLXmit4C9w5jom
+ldAEKSUZDDbX/s25no8GJdMap2R158Br4IbWIIB9NtRPWrrabuoEWYX+UU1FYRtr
+d06UVzT3iW4sQDC/BwNoLlslviC6nES2t/gVsk+AgbQ2/UQxRPupZFhYiDAWPu09
+yjxtmMwJAOxEH9LdCPDTqYtEr7SndTHeTDEhXkitdWSHQjcI7Y7/gBLQokKePYzQ
+eABX42aKt07nFVR3tPqswHBxsTO7Sz0dPT5KlTCqJzpuRsWjRfwAO1oqL4BrEKKI
+kSeBG2K8fsJaYkWWubQErhpzU9yMlL7zshIkmjDveG2cbV5OTnfXgG3dGIngpSom
+6fMizgDdWjp4S0uEEsTk5vo8HYxzGtMQdYQojZ/nylKp0/NPgSPW4sZy4s5nOYV1
+KoDgzN8uMbHAsDuwi8/k0ncpqPTmRu68Weq+owi4qRBXgAJNoY3WLl9UCA8FGZ85
+1H0ZGb0F8kLQeKy35S0tA26jc0oPadq03AnWCQ8bwqu/4c2vAW9GIemJk9C6QZeD
+AmneYfQh0pDnHW9WmkSqtC+rf/YbaJ2/ShbfaKjgEijrV8WL+9vLU4fSVpPcWqYH
+fqfw1MW7ufJjR+4GH2BMifptOuxMEBRW5bW37iFI4I1TlV55uOl3vike68XoQZyQ
+RNqoP1AV65KAHG7iSYoKSmMYitoEJPbr2HI+nZCr5GuznOaeaGtRYJ4nYcDYBye4
+UWyVeBqRlO4K68gsgR3o4rXEx1nyEfpG97CG+JdhPiozKmhCnuESBq1gkO45XVJT
+P0spClSB+/XJkc4sYf9BrXtGQKpTh1lrLhVnDH10N+DRJVi1JYZuYUPMnNuPam2+
+8qnHzsntiVzbYZrgqMUcPrYNimHeJMW5LWH2gJzW/dqzd0ArlH5qVJKv9LaDs5al
+t0nOGBUOZXnx1PZnKQbYX+2KQQC5+wwxb/2V6BTNY62kVK5YnG6OuDfUyLU+578x
+4MM2eU8J6CRz/8zuY6+EVoH7lSseYf9KPNngojSV0hJeiYd/kiuTuw95Xj8Ks80/
+L1TV9MHCK5H9QeoEtL4zpy8JnZ7wxz4qcBrotUGkhOFZjc2DqEUI5mgEUHvfxExt
+wyig9Yy1D1e3+GCJhVRksvvbGSBuYAuqrJXoCTpRhm/B4PXn3AQNihG82fxo3Obp
+MC9WABDQ3tCAUSHPhrrYp6IJ5D5s1u599+vTiqAjPouQoAJElXEpLt2+b8f1GqrR
+MBii3wESolkqG8cTegER2uuMxWtqQcfDpGxSlQo8kBUfi0w+r/I+dvTs+U0+jlWx
+I4DGPKRVN7JRYuIwozUjBFyjVwqo
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
