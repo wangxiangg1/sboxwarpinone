@@ -3281,7 +3281,9 @@ WARP_FALLBACK_DIRECT="${WARP_FALLBACK_DIRECT:-1}"
 WARP_LOG="/var/log/sbox-warp.log"
 WARP_LOCK_DIR="${WARP_DIR}/.lock"
 WARP_PEER_KEY="bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
-WARP_POOL="162.159.192.1:2408 162.159.195.1:2408 188.114.96.1:2408 188.114.97.1:2408"
+WARP_POOL_V4="162.159.192.1:2408 162.159.195.1:2408 188.114.96.1:2408 188.114.97.1:2408"
+WARP_POOL_V6="[2606:4700:d0::a29f:c001]:2408 [2606:4700:d0::a29f:c101]:2408 [2606:4700:d1::a29f:c001]:2408 [2606:4700:d1::a29f:c101]:2408"
+WARP_POOL="$WARP_POOL_V4"
 WARP_CHECK_URL="https://www.cloudflare.com/cdn-cgi/trace"
 WARP_INTERVAL="180"
 WARP_EXIT_IP_CACHE_AT=0
@@ -3369,19 +3371,69 @@ warp_route_table() {
     printf '5210%s\n' "$1"
 }
 
+warp_is_v6_endpoint() {
+    case "${1:-}" in
+        \[*\]:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+warp_host_has_v6() {
+    if [ -n "${IPV6:-}" ]; then
+        return 0
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        if [ -n "$(ip -6 route show default 2>/dev/null | head -n1)" ] ||
+           [ -n "$(ip -6 route show table main default 2>/dev/null | head -n1)" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+warp_prefer_v6_endpoint() {
+    if [ -z "${IPV4:-}" ] && [ -z "${IPV6:-}" ] && command -v detect_ip >/dev/null 2>&1; then
+        detect_ip >/dev/null 2>&1 || true
+    fi
+    [ -z "${IPV4:-}" ] && warp_host_has_v6
+}
+
+warp_active_pool() {
+    case "${1:-}" in
+        4) printf '%s\n' "$WARP_POOL_V4" ;;
+        6) printf '%s\n' "$WARP_POOL_V6" ;;
+        *)
+            if warp_prefer_v6_endpoint; then
+                printf '%s\n' "$WARP_POOL_V6"
+            else
+                printf '%s\n' "$WARP_POOL"
+            fi
+            ;;
+    esac
+}
+
 warp_initial_endpoint() {
+    _warp_pool=$(warp_active_pool "${2:-}")
     case "$1" in
-        1) printf '%s\n' "${WARP_POOL%% *}" ;;
-        2) _warp_rest=${WARP_POOL#* }; printf '%s\n' "${_warp_rest%% *}" ;;
-        3) _warp_rest=${WARP_POOL#* }; _warp_rest=${_warp_rest#* }; printf '%s\n' "${_warp_rest%% *}" ;;
+        1) printf '%s\n' "${_warp_pool%% *}" ;;
+        2) _warp_rest=${_warp_pool#* }; printf '%s\n' "${_warp_rest%% *}" ;;
+        3) _warp_rest=${_warp_pool#* }; _warp_rest=${_warp_rest#* }; printf '%s\n' "${_warp_rest%% *}" ;;
     esac
 }
 
 warp_next_endpoint() {
     _warp_current="$1"
-    _warp_next="${WARP_POOL%% *}"
+    if warp_is_v6_endpoint "$_warp_current"; then
+        _warp_pool="$WARP_POOL_V6"
+    elif warp_prefer_v6_endpoint; then
+        printf '%s\n' "${WARP_POOL_V6%% *}"
+        return 0
+    else
+        _warp_pool="$WARP_POOL"
+    fi
+    _warp_next="${_warp_pool%% *}"
     _warp_found=0
-    for _warp_endpoint in $WARP_POOL; do
+    for _warp_endpoint in $_warp_pool; do
         if [ "$_warp_found" = "1" ]; then
             _warp_next="$_warp_endpoint"
             break
@@ -3445,11 +3497,28 @@ warp_register_account() {
         _warp_tos=$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')
         _warp_payload=$(jq -nc --arg key "$_warp_public" --arg tos "$_warp_tos" \
             '{key:$key,install_id:"",fcm_token:"",tos:$tos,model:"PC",type:"Android",locale:"en_US"}') || return 1
-        _warp_response=$(curl -fsSL --connect-timeout 8 --max-time 20 \
+        _warp_reg_flags=""
+        if warp_prefer_v6_endpoint; then
+            _warp_reg_flags="-6"
+        fi
+        _warp_response=$(curl -fsSL $_warp_reg_flags --connect-timeout 8 --max-time 20 \
             -X POST 'https://api.cloudflareclient.com/v0a2158/reg' \
             -H 'User-Agent: okhttp/3.12.1' \
             -H 'Content-Type: application/json; charset=UTF-8' \
             -d "$_warp_payload" 2>/dev/null || true)
+        if [ -z "$_warp_response" ] && [ -z "$_warp_reg_flags" ] && warp_host_has_v6; then
+            _warp_response=$(curl -fsSL -6 --connect-timeout 8 --max-time 20 \
+                -X POST 'https://api.cloudflareclient.com/v0a2158/reg' \
+                -H 'User-Agent: okhttp/3.12.1' \
+                -H 'Content-Type: application/json; charset=UTF-8' \
+                -d "$_warp_payload" 2>/dev/null || true)
+        elif [ -z "$_warp_response" ] && [ -n "$_warp_reg_flags" ]; then
+            _warp_response=$(curl -fsSL --connect-timeout 8 --max-time 20 \
+                -X POST 'https://api.cloudflareclient.com/v0a2158/reg' \
+                -H 'User-Agent: okhttp/3.12.1' \
+                -H 'Content-Type: application/json; charset=UTF-8' \
+                -d "$_warp_payload" 2>/dev/null || true)
+        fi
         _warp_v4=$(printf '%s' "$_warp_response" | jq -r '.config.interface.addresses.v4 // empty' 2>/dev/null || true)
         _warp_v6=$(printf '%s' "$_warp_response" | jq -r '.config.interface.addresses.v6 // empty' 2>/dev/null || true)
         _warp_id=$(printf '%s' "$_warp_response" | jq -r '.id // empty' 2>/dev/null || true)
@@ -4362,7 +4431,12 @@ warp_attach_all() {
     _warp_slot=1
     while [ "$_warp_slot" -le 3 ]; do
         _warp_endpoint=$(warp_account_value "$_warp_slot" '.endpoint // empty')
-        [ -n "$_warp_endpoint" ] || _warp_endpoint=$(warp_initial_endpoint "$_warp_slot")
+        if [ -z "$_warp_endpoint" ]; then
+            _warp_endpoint=$(warp_initial_endpoint "$_warp_slot")
+        elif ! warp_is_v6_endpoint "$_warp_endpoint" && warp_prefer_v6_endpoint; then
+            _warp_endpoint=$(warp_initial_endpoint "$_warp_slot" 6)
+            warp_update_account_state "$_warp_slot" "$_warp_endpoint" 0 0 0 2>/dev/null || true
+        fi
         warp_apply_interface "$_warp_slot" "$_warp_endpoint" || return 1
         _warp_slot=$((_warp_slot + 1))
     done
@@ -4375,13 +4449,22 @@ warp_diagnose_slot() {
     _warp_diag_err=$(curl -fsS -4 --interface "$_warp_diag_iface" --connect-timeout 4 --max-time 6 "$WARP_CHECK_URL" 2>&1 || true)
     _warp_diag_err=$(printf '%s\n' "$_warp_diag_err" | tail -n 2 | tr '\n' ' ')
     [ -n "$_warp_diag_err" ] && warn "   诊断 [${_warp_diag_iface}] curl(-4): $_warp_diag_err"
+    _warp_diag_err6=$(curl -fsS -6 --interface "$_warp_diag_iface" --connect-timeout 4 --max-time 6 "$WARP_CHECK_URL" 2>&1 || true)
+    _warp_diag_err6=$(printf '%s\n' "$_warp_diag_err6" | tail -n 2 | tr '\n' ' ')
+    [ -n "$_warp_diag_err6" ] && warn "   诊断 [${_warp_diag_iface}] curl(-6): $_warp_diag_err6"
 }
 
 warp_try_install_endpoints() {
     _warp_tie_slot="$1"
     _warp_tie_skip_ep="$2"
     _warp_tie_iface=$(warp_interface_name "$_warp_tie_slot")
-    for _warp_tie_ep in $WARP_POOL; do
+    _warp_tie_pool=$(warp_active_pool)
+    if [ "$_warp_tie_pool" = "$WARP_POOL_V6" ]; then
+        [ -n "${IPV4:-}" ] && _warp_tie_pool="${_warp_tie_pool} ${WARP_POOL_V4}"
+    elif warp_host_has_v6; then
+        _warp_tie_pool="${_warp_tie_pool} ${WARP_POOL_V6}"
+    fi
+    for _warp_tie_ep in $_warp_tie_pool; do
         [ "$_warp_tie_ep" = "$_warp_tie_skip_ep" ] && continue
         warn "⚠️ $_warp_tie_iface 当前端点验证未通过，尝试切换端点 $_warp_tie_ep"
         if warp_apply_interface "$_warp_tie_slot" "$_warp_tie_ep" && sleep 2 && warp_probe_interface "$_warp_tie_iface"; then
@@ -7994,40 +8077,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBNOEEvVDIzalVzaHBXRG82
-dGhNYkZnIDE0Ck90SjZYU1V3K3MzcWxzd25NSjJSMWNmQUN4Rkt2TVM0TXdkeUx3
-dmZIUTgKLS0tIGhzY1RsWUR4QlRTbTBxT3hoaFNzcUVpSnVFYkc1aDRHUG9nU0U3
-cGdRNWsKv1ZfTxqwgCf6cnJ5OFyEmyLNfu5zGdhJGOSwBXu2eabBMXXIAzS9A5ij
-VhllyKnuSuTfVYgasdVLF447rjOH8IHXc4tughstVywtUJ4GRmo3Vx7AeQHN5APO
-1bLFbdkU8fkgS7Vt/3nS/vpD9HIqIaZk8HjJ2zkUXJ9M04RDuGbeeP6w16/WBRRe
-z3AQ2cuF4gOBkKCLv5ai4jop1GfVASx/RjZ38oZSTiMGaayE/9eCE8omDQIfIj1R
-zfjInjfnD+H9q0WjQff5XnnvFGkArangR+9ekmLT5TRC0x4N0EcIh5dbFBrxTE6N
-/p1fxkXmiviaijt4/nbZx2ry+NR0fIrIX9X+TXusZy2ct5sY2G73iBQ8LKGMb42w
-uE47u/2bFqOf+aYFcbStU8rIytxHJ2JFSgwXfRo84ZWXQ2ctF3D8wPbwpY1SMW9o
-o0nIUFs4lOIMaJSo31RNiF1DK0Af1cylJB9NLrbEI4hs4dnd32vUIvhWM27rHNMN
-BK+N3WOBwJlLzjqyVPaNnQAHWtUhiMlUoT1FqxhMemK8BKWCb5rNtuL7a1ma58TN
-8Fp1LzuYUa2qB31xjiil5Mj7zf7uckDaOlfsifkdu4CSCDcxoKsLXmit4C9w5jom
-ldAEKSUZDDbX/s25no8GJdMap2R158Br4IbWIIB9NtRPWrrabuoEWYX+UU1FYRtr
-d06UVzT3iW4sQDC/BwNoLlslviC6nES2t/gVsk+AgbQ2/UQxRPupZFhYiDAWPu09
-yjxtmMwJAOxEH9LdCPDTqYtEr7SndTHeTDEhXkitdWSHQjcI7Y7/gBLQokKePYzQ
-eABX42aKt07nFVR3tPqswHBxsTO7Sz0dPT5KlTCqJzpuRsWjRfwAO1oqL4BrEKKI
-kSeBG2K8fsJaYkWWubQErhpzU9yMlL7zshIkmjDveG2cbV5OTnfXgG3dGIngpSom
-6fMizgDdWjp4S0uEEsTk5vo8HYxzGtMQdYQojZ/nylKp0/NPgSPW4sZy4s5nOYV1
-KoDgzN8uMbHAsDuwi8/k0ncpqPTmRu68Weq+owi4qRBXgAJNoY3WLl9UCA8FGZ85
-1H0ZGb0F8kLQeKy35S0tA26jc0oPadq03AnWCQ8bwqu/4c2vAW9GIemJk9C6QZeD
-AmneYfQh0pDnHW9WmkSqtC+rf/YbaJ2/ShbfaKjgEijrV8WL+9vLU4fSVpPcWqYH
-fqfw1MW7ufJjR+4GH2BMifptOuxMEBRW5bW37iFI4I1TlV55uOl3vike68XoQZyQ
-RNqoP1AV65KAHG7iSYoKSmMYitoEJPbr2HI+nZCr5GuznOaeaGtRYJ4nYcDYBye4
-UWyVeBqRlO4K68gsgR3o4rXEx1nyEfpG97CG+JdhPiozKmhCnuESBq1gkO45XVJT
-P0spClSB+/XJkc4sYf9BrXtGQKpTh1lrLhVnDH10N+DRJVi1JYZuYUPMnNuPam2+
-8qnHzsntiVzbYZrgqMUcPrYNimHeJMW5LWH2gJzW/dqzd0ArlH5qVJKv9LaDs5al
-t0nOGBUOZXnx1PZnKQbYX+2KQQC5+wwxb/2V6BTNY62kVK5YnG6OuDfUyLU+578x
-4MM2eU8J6CRz/8zuY6+EVoH7lSseYf9KPNngojSV0hJeiYd/kiuTuw95Xj8Ks80/
-L1TV9MHCK5H9QeoEtL4zpy8JnZ7wxz4qcBrotUGkhOFZjc2DqEUI5mgEUHvfxExt
-wyig9Yy1D1e3+GCJhVRksvvbGSBuYAuqrJXoCTpRhm/B4PXn3AQNihG82fxo3Obp
-MC9WABDQ3tCAUSHPhrrYp6IJ5D5s1u599+vTiqAjPouQoAJElXEpLt2+b8f1GqrR
-MBii3wESolkqG8cTegER2uuMxWtqQcfDpGxSlQo8kBUfi0w+r/I+dvTs+U0+jlWx
-I4DGPKRVN7JRYuIwozUjBFyjVwqo
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBlUURvWWNGeElVYnUvRzVh
+OEVQSmNRIDE0CjBEeW0rYkU0a05WS0tsb2F1ZmxZVFQ4QlhYZW41bWwvMnlkY1V3
+ZGxabkEKLS0tIGs2ZXVjWVlWcVVPay9CZXJVaGhmcXZvUnVKY2hlR1Q0VUZDQUI1
+eGo0WncKglx8U9ilsHTFefdUzVcV/hTULGMAR2GCU4MaJleVvyL59+Atuy8I00YH
+B7mM8xLP/pizdD91PF86jYAqD3wHMl7jrS+9mINlv1go47ZfNBRwxbB6lFDHvm5I
+CyS5c0n2lL4zveyAowBjLQLgrxdPbeRNSzga1Sjwgba3dUGfG/xU9oqBC9kf7zE+
+pfYYquxSHSw+1MgZnw3OExUJgtP0NylCY3S0o+j2xBu17ZqlgeDrm0yjPEJsQ8fA
+d5uMj8OKWr90ZmKF01aZziDgmFZ6j8bMhUXDBPLH8c0Ok4qxPzXeNx3pzjOa8t8/
+71zXqWVV3ux8mNPrAdcBhnf4K9K/FVTsxFYv2WZP0t8FFjod08eMFdOO0eBf+wE5
+59ZsFLLaUumBfH5u67LFiB2nqEHKADjBeG6BcZ81WPwnDB3YhNDvoxgTNqWxyOS3
+TLEC6q6X9DLqzonsnY1KiYARxjh4FpBGYmmFAXQXlwW5Hf0L9vPLzSP9egZm72T5
+TjXe57BReyUxlad9KjIIWDFNWSv5yCQh/zpLZTDPX2G0ABsiT/p4pIEewRnynfFq
+uGPIBo5nlS5gpz0ay6lMAdXINeAFUahFMAQYs8zF3sSF6vvmF3bBWX4l6DCFCTGT
+CCpfZBNLCITmgew3NIFrubohfyO/698J7BqoJFxR2jq+x1YVk9U57jMhRydxZZvP
+yZMEFjjiwPokV8DbpyyvOvvM7biwXYxlKFlMcgpSM22OsabmbXINOh3riCu83SSh
+TP9XVjybIHkdNgHShOsweDULxfSTZ7kIaTDBVT3qI+oWdBJhoB/ZcYENIYvoOVbz
+alGhixLgMFHz56oPeNpZPdnVAc1Uyz96EQY40TpgxxJtCFL4Vu5jyxW+xi501fF+
+tzbA+zrVTqUmo0K33W/SHpeQzUHk37YZq+8Vf3s+w3ywt65sWFYwJmL5MCnt29wL
+zBVFyixiV/KQkWwyOLve4K87o2eWd2Zr/sifRa+p5zPgXAIQHe2kH52NRCH49pYh
+ITCTwhYT2I2T56yOVnR9n1XuBy48sdmnR4KtMqg3Rljj7Y41hTlCGNrkRy5XMFMs
+sVbwFycACsgGGyIzfNzqz6h8Rv+5O7Cb8L/7nZOqvvfIuYfZ11bKz6DVZKa7PNuI
++HwDw6QSaCQoBU6TCNAhSBv9DAM5or5yaFa+zqdXgwu5gkeVh+9vVsmb9uUIzVvU
+ZpNv5EsRE/H8bIQfPM3r4M80hUXsmgtfyMnWH870StmSUm6cWdAy6ToWTbBGCudE
+paNNPE+wtiWZ7LPEsjaSoSC3+Y1XfRxngxpkSEzkJ/xtr6Jsa8FIX5cOjS9sIdkF
+VJK6NOJ5w1Ufa69YdpPvSketKZdzxAHReEqmcJ5/yxQprLM1DdE4Y+Z7z6X30B82
+K5T2q9pc+twTluzCkakjHxvfQFpIFXDJQdbY8ey9m1/n4gt7bIXdefQo+dVDMBz7
+SeAuqUFbDOln6/d0bOM1IYhuB9jq2SBRLB5FwD7dDywrHJR7f6qlWGLv3gFWsDbL
+VHZ8+xfAeuKAEMfP4U9NIb8A4k1r50iMQXaUj4TXmQF2XftZzgopU5CtKiLDGjHu
+sMHowRx/gO0kf84jB35gyonthV8TvLF7dFSeaohPODN2+Ak26EpBaWMsioPj28e5
+raNvxXGHALxF5wseJ8PKKXkcEhQjlcvNFD96waM6SHcGAJQwPgV1L6Pzrh2KsC2c
+rhf7YJe651Cea9osMppxjO3jTeXJhRe847gMRMluw4cW2KiZbkWI12gONzjzbDyI
+KWgkq8NQw28r0+a+crMgGHlaHvm/DiVH/0xTCGQoIhvS3dkAx/l0l+bETV41MDQr
+Dn81DrQtDZWRKCJJlW50Hx+7oXk6QFLMxv7AzTvhEV/sNNzi1x9BfH+XXfTmALoQ
+xhC/+TmCR3SGVMmxGHzylBV0jlUU
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
