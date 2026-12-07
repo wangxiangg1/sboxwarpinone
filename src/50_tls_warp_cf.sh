@@ -447,6 +447,54 @@ _cf_speed_warp() {
     fi
 
     if [ "${WARP_MODE:-wg}" = "masque" ]; then
+        # nativetun / nativetun-dual：usque 走 TUN 网卡，不监听本地 SOCKS5 端口，必须绑网卡核验与测速
+        if command -v masque_is_tun_arch >/dev/null 2>&1 && masque_is_tun_arch; then
+            _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"
+            _sp_tag="MASQUE 主路 nativetun"
+            if [ "$MASQUE_ARCH" = "nativetun-dual" ]; then
+                if [ "$_sp_lane" = "backup" ]; then
+                    _sp_iface="${MASQUE_TUN_IFACE_BACKUP:-sboxmq2}"
+                    _sp_bak_proto="H3"
+                    [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _sp_bak_proto="HTTP/2"
+                    _sp_tag="MASQUE 备路 nativetun ${_sp_bak_proto}"
+                elif [ "$_sp_lane" = "main" ] || [ "$_sp_non_interactive" = "1" ]; then
+                    _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"
+                    _sp_tag="MASQUE 主路 nativetun"
+                else
+                    menu_title "选择 MASQUE nativetun 测速通道"
+                    menu_option 1 "主路 nativetun (${MASQUE_TUN_IFACE_MAIN:-sboxmq1}，默认)"
+                    menu_option 2 "备路 nativetun (${MASQUE_TUN_IFACE_BACKUP:-sboxmq2})"
+                    menu_option 0 "返回"
+                    ask "请选择 [0-2] (回车默认 1): "
+                    case "${REPLY:-1}" in
+                        1) _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"; _sp_tag="MASQUE 主路 nativetun" ;;
+                        2) _sp_iface="${MASQUE_TUN_IFACE_BACKUP:-sboxmq2}"
+                           _sp_bak_proto="H3"
+                           [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _sp_bak_proto="HTTP/2"
+                           _sp_tag="MASQUE 备路 nativetun ${_sp_bak_proto}" ;;
+                        *) return 0 ;;
+                    esac
+                fi
+            fi
+
+            info "🔍 正在核验 ${_sp_tag} (${_sp_iface}) 出口状态..."
+            _sp_trace=$(curl -fsS --noproxy '*' --interface "$_sp_iface" --connect-timeout 5 --max-time 8 \
+                'https://www.cloudflare.com/cdn-cgi/trace' 2>/dev/null || true)
+            _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+            _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+            if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+                err "❌ ${_sp_tag} (${_sp_iface}) 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+                return 1
+            fi
+            info "✅ 已确认经 WARP (${_sp_iface}) 出口: ip=${_sp_ip} (warp=${_sp_w})"
+            case "$_sp_ip" in
+                *:*) _sp_af="-6" ;;
+                *)   _sp_af="-4" ;;
+            esac
+            _cf_speed_run_curl "${_sp_tag} (${_sp_iface})" --noproxy '*' --interface "$_sp_iface" "$_sp_af"
+            return 0
+        fi
+
         _sp_port="$MASQUE_PORT_MAIN"
         _sp_tag="MASQUE 主路"
         if [ "$MASQUE_ARCH" = "dual" ]; then
