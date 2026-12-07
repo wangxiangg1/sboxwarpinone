@@ -3167,6 +3167,54 @@ _cf_speed_warp() {
     fi
 
     if [ "${WARP_MODE:-wg}" = "masque" ]; then
+        # nativetun / nativetun-dual：usque 走 TUN 网卡，不监听本地 SOCKS5 端口，必须绑网卡核验与测速
+        if command -v masque_is_tun_arch >/dev/null 2>&1 && masque_is_tun_arch; then
+            _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"
+            _sp_tag="MASQUE 主路 nativetun"
+            if [ "$MASQUE_ARCH" = "nativetun-dual" ]; then
+                if [ "$_sp_lane" = "backup" ]; then
+                    _sp_iface="${MASQUE_TUN_IFACE_BACKUP:-sboxmq2}"
+                    _sp_bak_proto="H3"
+                    [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _sp_bak_proto="HTTP/2"
+                    _sp_tag="MASQUE 备路 nativetun ${_sp_bak_proto}"
+                elif [ "$_sp_lane" = "main" ] || [ "$_sp_non_interactive" = "1" ]; then
+                    _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"
+                    _sp_tag="MASQUE 主路 nativetun"
+                else
+                    menu_title "选择 MASQUE nativetun 测速通道"
+                    menu_option 1 "主路 nativetun (${MASQUE_TUN_IFACE_MAIN:-sboxmq1}，默认)"
+                    menu_option 2 "备路 nativetun (${MASQUE_TUN_IFACE_BACKUP:-sboxmq2})"
+                    menu_option 0 "返回"
+                    ask "请选择 [0-2] (回车默认 1): "
+                    case "${REPLY:-1}" in
+                        1) _sp_iface="${MASQUE_TUN_IFACE_MAIN:-sboxmq1}"; _sp_tag="MASQUE 主路 nativetun" ;;
+                        2) _sp_iface="${MASQUE_TUN_IFACE_BACKUP:-sboxmq2}"
+                           _sp_bak_proto="H3"
+                           [ "${MASQUE_TUN_BAK_PROTO:-h3}" = "http2" ] && _sp_bak_proto="HTTP/2"
+                           _sp_tag="MASQUE 备路 nativetun ${_sp_bak_proto}" ;;
+                        *) return 0 ;;
+                    esac
+                fi
+            fi
+
+            info "🔍 正在核验 ${_sp_tag} (${_sp_iface}) 出口状态..."
+            _sp_trace=$(curl -fsS --noproxy '*' --interface "$_sp_iface" --connect-timeout 5 --max-time 8 \
+                'https://www.cloudflare.com/cdn-cgi/trace' 2>/dev/null || true)
+            _sp_ip=$(printf '%s\n' "$_sp_trace" | sed -n 's/^ip=//p' | head -n 1)
+            _sp_w=$(printf '%s\n' "$_sp_trace" | sed -n 's/^warp=//p' | head -n 1)
+            if [ -z "$_sp_trace" ] || { [ "$_sp_w" != "on" ] && [ "$_sp_w" != "plus" ]; }; then
+                err "❌ ${_sp_tag} (${_sp_iface}) 出口异常 (ip=${_sp_ip:-无}, warp=${_sp_w:-off})，已中止经 WARP 测速"
+                return 1
+            fi
+            info "✅ 已确认经 WARP (${_sp_iface}) 出口: ip=${_sp_ip} (warp=${_sp_w})"
+            case "$_sp_ip" in
+                *:*) _sp_af="-6" ;;
+                *)   _sp_af="-4" ;;
+            esac
+            _cf_speed_run_curl "${_sp_tag} (${_sp_iface})" --noproxy '*' --interface "$_sp_iface" "$_sp_af"
+            return 0
+        fi
+
         _sp_port="$MASQUE_PORT_MAIN"
         _sp_tag="MASQUE 主路"
         if [ "$MASQUE_ARCH" = "dual" ]; then
@@ -8093,40 +8141,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBET25tNWdIZk5ELzlvd0VP
-bDlNVXBnIDE0Cm0vK0N6VW5UZFVFM2tRNmhoeWJGVUtoMUdORGVmS3JDME1WaHJp
-QmpFdkEKLS0tIGl3S0VsSUhtUng1WU9tbUVDVXdHUEZXZ3UzbXcvYk5lbTFqa0Q0
-OUtmZzQKLFuhY5rgeZmXpMaS0uofYlWCS9ULx8ZkpkIJONssiIwIUFMknFWF4Vag
-GX3ZxR8k+hBZN8p+H18ElibvwExPGcbCJn89fFF+akM1bTK6bd1ZyObI52OK3Z3W
-vK8IkPy4hZeCsHtQnRqUc+CmmcpkaGMslRtD6xGRhfteoldK9gToP/RjjONRf/2m
-ZKgojLUQ4xRmNy2bAKzW7GoRXeizWU01FvAYSlA7OJhOh1/+YvVGEln2KoaZVe63
-C9f9MquidKUY1dM0EIwRTj/ZfPrf1xPx8IsJTcaS1HaPGkzSD6HKxptEwym/p+m8
-iaaq/hgtZaqqqs5CDP4bbLX4mibHJQbmjG3zc3VmLGQtqCU78ZSyUT03ZbAGOCdC
-P3K4t6tsU9qSM7DAhEGj1bfL2npa1km55Gu7aFJv/A9Yqn6gQAXqrki5jcv0OpLY
-3JhnOQpQk80mzz8x/RndxMd2pAzKt4DcobtmsO5+d9hvE2lcCdRlZQQIly63pxnW
-2NCTTlX9ATg5KKAtwA9uBhcDK0GLMMNePQ6Pc9jYoiz+FmiRiPVqRc+KZ3OMrjnt
-NGb5QbSgaKSvWQ3tl2jHOVeAVO65b2ohC3KnydZ4Kt8u2j+mGLbCYNXzRuxW/hH0
-qHYlyHs1SfEe0JQ6qiIFpTHZ5OTI6hujD9l+pmfltATbE9nz8lCjT2MBZOSH76Js
-mVdHfMGrwe5koKZMsKtqW898KtMsCLqTZmUL/aSBHRgo43i8XdwaRkg2dHb1uXfN
-p0HrDcR31c/fNwpbhoi39G0y+y/KsO7jqrRS07AMA3oEUbMy4GJqSw730Zl6eJZi
-tvzxGOEah95NDsDNzb2xwZ3oJtNGyAk9GQE6vy1A5xfVpVT8UCmywlLLli+8IHUr
-yvcFVC/9+fzdJAvgwvYWISn7zwyEv7N7SZaA0fTYNq//UtNneLG6fKZI9ZjU200a
-1mn+8jS4gsIQRsbREVbqPZCSN7DU+bj2cJ6RP7pvDvuC4UVyyuV3HgK9YRWMWIpd
-jodvtzIt3XAqP5djYXGyiwBYUvwDaP951e4vpDn/SFOT4Y85VLupRBQP4UJSX+Uk
-0BKvNIwIIlt5LffCMEVJCBaG/Qa79yyuYXJ6BSdPnOBR9fmwnOSS3sLcvasnF7QH
-nTJ8ZB235ZzRI6w0iTxu2vM4bfWpL2xgWYrERO4lQ5UO2ZSx9pNi0InlXXXz2Bvs
-eWF4234qptE4ZGikrAm6dqXLAfU0Ttu+Lym/IygC+/0/8hQOuxNNnU7IBVSI+Rg6
-KNmnfCkNBEh8GVFtnrFzetsLeuDNlR3MlE7cKDSA3RcHvS89AhLja19G5Dl2RDP4
-1LntKEJ0dK1wo0iUxeoAiSvd9K+YwKQPy9emHPzGNaDdokm5vOn9Zxc7GrUuUxLr
-4b3NRNSS01YE5UYC4Dsn1adKCckpN4XcVlcvWKXgODCI8kYl206W8yu/DBbbVbxT
-/onniTuRp07Fkgs4vdUyhODZlzmcy8USXHnTNjVim8xC14zcil9bZbh/8vXwdjig
-LerNzNt867UxqAB2MQJaPU/YEWlKQP0kGdx8fq1e807yeZ5T/P9TMPPElpiIe7jB
-wyFREpDj0y8neO5IzdAkbcuxXOjpHDnfAE5Dt9j+y6pxipLm4/M6Cp2PHP+dc3mc
-oDTKNBWAha0KjvebhzJTCiyw+IX9u3Dfm+BiaUX0sGNuDcJ3DnC/c0tXGLzg3ip6
-lMjxM0LS9WMnHn/V2l0YJa5jHx4um278DfVY1gFDcJvzlmuM5sdXDCeUsc8luisd
-NJqh4X9pmwGGcSDlZrubS1hkH3Oxp2fRWFu1U3S/p9OWp+fuQ8U973sttQ9mqSYC
-6neZbKCX0o1bJMoqOmY6HKuQ195ECEjxQ4C+w+qs7jISCWFLDbA0qh5eA4gKuxzy
-CoPfVb/g1mAEnDG7fpX2FXkfr9RY
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBzc0FuTUl2TEdCQ3RhcTZx
+UTQ2b3p3IDE0ClpTWSttM1JSUmhvT1ZKS1hnd1IvM3JIaWtoM3pDNWR3YkIzM1BY
+U2trOWMKLS0tIFdyZVhORS9kd1FHYk5wc2Y0Tm5idHJWQjVJUmVpeGtBeDdDTFJi
+QnFIeXcKPdtZWxs8bZWANRM7tuv60MUc2+I494/JUPK1OpXxzmDaxC5r+ba1vDm3
+Uti2Pq4GMqIn7v8YdVqDH+uqLX2/Ebi4yd4/vknVAdHXtDO0PJ8TNGui0a/uk5jG
+n1b5UtQ3tOnN1iqQx/5Jjvq4M66hwbl88PkqvSpP3rndl2TORF+HURg4x318n7DO
+BJFMY95YnGLqdr/i2hjApeTAD6viOcv0PCWGHe31HO3pgnhO3sE+OMTCpBlt/6wA
+Mv1CoTNLF6RLscNXASL0Dnh+HyeQiA4ZcURfwioZ2nPbcsoECq++rWlGnfeEWlpP
+ZTwx+M54s0Hx97o28iJNtWGjaDt+bU/ubk/yDQ1PiyLhttFYjwZ2tkn3wzegPqnF
+jAHZ8spggk2dc0yNHD3eJBHn1666M8u21jpRvuPAQXXdlBZwKz6pwo746ED2FT0X
+gHrM5CzZIF55mg6H1R1Jpu8k8iFjan1s6UwzSMoZtYXFIeBYWd+ghgRR/d3Jn3lI
+o2X4tuRGTKp3VjcdRBKCoLmLEIDRBJI1TxgQKfkWE1CWhQA8COPKc050idb7eynz
+Ea+nudGmobd90qvS1QRkRQ4//W3ZPfrQuQgKp6LHuGi8zPxu7t/WlF9EnHWojSfT
+O6uVXhlaNjhsepUkO6/aJFaFfqB7QvvlUkVceMVee7bfw5rre7LJJ5RvXgSKMRxT
+KupEiSDgXkOQBJEsHirVOZ7MCwceDERNEZZwlRuKcdg5GmCLJR8FHy/QqBSh1flV
+dSXIR/Qv51o7wSAGGAIEhbZ43hOP1WcIRbQrrEjf/1+kNsx/tyOFjKMNbj+w4Apb
+GpaPvTA2oeXKXEseOZhg0k3S9SPh6jZD2DrfjiE4IaBizCWsKhoBf18JFVd5PPHQ
+Lxsc03uPooZGyfFtbj0k4cfnGGNYxVjTHfJn9Y9qEe8gJ/O46f4hmVmrnW6P6HP8
+7P1fRLqkje2cxBKykxgnEBtXEfz0jvWg2+2KWAoa0aAr1d7U062lj1Kt0jDSNZjW
++I6p2U3RTK8Jk/CVYhRv22n3Z7foCshgDFbhRo3hcaESLrCx1JUKMmNfhxcqvUX8
+l9/koudcswRf55QtQ1FL4KZmjqGuVHiOS0hYjJA5WFzDSn/XoGxc40sPJGUpxgKA
+TWWYgvt6h+aqaERV+baCkl640H4aubDFgjZSo4pxVAdRtUWpUWBslTKVsh+bt0nC
+Vj9FAQnN9hddUMR+krx2EpOlc0ixxuidLRdjbJd2sd+iVAuUlldJ+ZibTJQHCTYT
+St9HtgAqi4Sav01qFw0CYq5O9/2ymZqAyMOvzQBft7JtrmDRFLVO0UKwXMV01NGl
+Pp/rDdgov1pPS0mYhGcNOB1WG+2myADV1TCEN4X0asMVpMjt9n9BDMr0YoOecgSF
+j47k9GiAD3lZO7gGA0jQQr3bgqwENSAeFgBiLuGEeB0G8pczaKzNoCFpgclGw7ji
+lJQ6qQpVCn+hcwdGvngVgSPXGnnX9KcrrScYOmnzgSu/k2oWfC1ahw7ztSJTW6Wf
+sH5k4xRKF8afssbPJ71h70ebZ4Sx7tY+RruWKgFficshWD4E6S5RJW8vuX7qGfqC
+Lb0AJhvkqQ+W4a2taudyCc+vGb4qOHEksyZhPRtEvRMu3IJ/0pVDXM/Cy58ShKN+
+PHeafZpLrRF/esv5Qg4ZGIOMpO9daefCZs8GvnSyFexM2kdlNM+iGbC6mYUaDSTF
+rP52KWuFwBk8W79KNJMdLHBrqcfmsV6X3EfkYXEM9qpURrxlJXrVYKIP4PHrji+M
+cKjCkCpMDURXOcykow00cbXZfpeAHQZwMqALRHVN+tqrCAxW/Pzz0GIm2uG1Ihtq
+OA4FgMqVcKqtvpfwtcHuynEBy6E6PYUHZSqk1CTs7hioVlJKFV3lL8ZWFCpGvhi0
+NLRjuMmlvNLNPN/YCdmRw3ZnqZnv
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
