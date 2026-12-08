@@ -3,6 +3,8 @@
 # ------------------------------------------------------------------------------
 
 YT_GUARD_STATE="${WARP_DIR}/yt-guard.state"
+YT_GUARD_HISTORY="${WARP_DIR}/yt-guard-history.log"
+YT_GUARD_HISTORY_DAYS="${YT_GUARD_HISTORY_DAYS:-14}"
 YT_GUARD_CRON_TAG="# SBOX_YT_GUARD"
 YT_GUARD_CRON_FILE="/etc/cron.d/sbox-yt-guard"
 YT_GUARD_TIMER_NAME="sbox-yt-guard"
@@ -129,6 +131,40 @@ yt_guard_on_mode_switch() {
     if [ -f "$YT_GUARD_STATE" ]; then
         yt_guard_state_set "YT_GUARD_MODE" "$_yt_new_mode"
         yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "模式已切换至 ${_yt_new_mode}，等待巡检"
+        yt_guard_state_set "YT_GUARD_MAIN_SUMMARY" "模式已切换至 ${_yt_new_mode}，等待巡检"
+    fi
+}
+
+yt_guard_history_prune() {
+    [ -s "$YT_GUARD_HISTORY" ] || return 0
+    _yt_h_days="$YT_GUARD_HISTORY_DAYS"
+    case "$_yt_h_days" in ''|*[!0-9]*|0) _yt_h_days=14 ;; esac
+    _yt_h_cutoff=$(( $(date +%s) - _yt_h_days * 86400 ))
+    _yt_h_tmp="${YT_GUARD_HISTORY}.tmp.$$"
+    awk -F'|' -v cutoff="$_yt_h_cutoff" \
+        '$1 ~ /^[0-9]+$/ && ($1 + 0) >= (cutoff + 0) { print $0 }' \
+        "$YT_GUARD_HISTORY" > "$_yt_h_tmp" 2>/dev/null || : > "$_yt_h_tmp"
+    chmod 600 "$_yt_h_tmp" 2>/dev/null || true
+    mv -f "$_yt_h_tmp" "$YT_GUARD_HISTORY"
+}
+
+yt_guard_history_append() {
+    _yt_htype="${1:-CHECK}"
+    _yt_hmsg="${2:-}"
+    [ -n "$_yt_hmsg" ] || return 0
+    mkdir -p "$WARP_DIR" 2>/dev/null || return 1
+    chmod 700 "$WARP_DIR" 2>/dev/null || true
+    _yt_hts=$(date +%s)
+    _yt_hdt=$(date '+%Y-%m-%d %H:%M:%S')
+    printf '%s|%s|%s|%s\n' "$_yt_hts" "$_yt_hdt" "$_yt_htype" "$_yt_hmsg" >> "$YT_GUARD_HISTORY" 2>/dev/null || true
+    chmod 600 "$YT_GUARD_HISTORY" 2>/dev/null || true
+}
+
+yt_guard_is_main_channel() {
+    if [ "$WARP_MODE" = "masque" ]; then
+        [ "${1:-}" = "mq_main" ]
+    else
+        [ "${1:-}" = "wg1" ]
     fi
 }
 
@@ -377,6 +413,7 @@ yt_guard_run() {
 
     _yt_all_zero=1
     _yt_summary=""
+    _yt_main_summary=""
     _yt_need_refresh=""
 
     for _yt_ch in $_yt_chs; do
@@ -386,7 +423,9 @@ yt_guard_run() {
 
         if [ "$_yt_manual" != "1" ] && [ "$_yt_cool_until" -gt "$_yt_now" ]; then
             _yt_left=$((_yt_cool_until - _yt_now))
-            _yt_summary="${_yt_summary}${_yt_label}:冷却(${_yt_left}s) "
+            _yt_item="${_yt_label}:冷却(${_yt_left}s)"
+            _yt_summary="${_yt_summary}${_yt_item} "
+            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             _yt_all_zero=0
             continue
         fi
@@ -396,7 +435,9 @@ yt_guard_run() {
 
         if yt_guard_is_transient_code "$_yt_code"; then
             warp_log "YouTube 403 巡检: ${_yt_label} 返回瞬态状态 ${_yt_code}，跳过不刷新"
-            _yt_summary="${_yt_summary}${_yt_label}:跳过(${_yt_code}) "
+            _yt_item="${_yt_label}:跳过(${_yt_code})"
+            _yt_summary="${_yt_summary}${_yt_item} "
+            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             continue
         fi
 
@@ -404,7 +445,9 @@ yt_guard_run() {
             yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
             yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
             yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code})"
-            _yt_summary="${_yt_summary}${_yt_label}:正常(${_yt_code}) "
+            _yt_item="${_yt_label}:正常(${_yt_code})"
+            _yt_summary="${_yt_summary}${_yt_item} "
+            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             continue
         fi
 
@@ -419,7 +462,10 @@ yt_guard_run() {
                 yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code2})"
             fi
             warp_log "YouTube 403 防抖: ${_yt_label} 二次确认恢复为 ${_yt_code2}，跳过刷新"
-            _yt_summary="${_yt_summary}${_yt_label}:防抖恢复(${_yt_code2}) "
+            yt_guard_history_append "DEBOUNCE" "${_yt_label} 首次 403，二次确认恢复(${_yt_code2})"
+            _yt_item="${_yt_label}:防抖恢复(${_yt_code2})"
+            _yt_summary="${_yt_summary}${_yt_item} "
+            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             continue
         fi
 
@@ -442,7 +488,10 @@ yt_guard_run() {
             case "$_yt_total" in ''|*[!0-9]*) _yt_total=0 ;; esac
             yt_guard_state_set "YT_GUARD_TOTAL_HEALED" "$((_yt_total + 1))"
             yt_guard_state_set "YT_GUARD_LAST_HEAL" "$(date '+%Y-%m-%d %H:%M:%S')"
-            _yt_summary="${_yt_summary}${_yt_label}:已自愈 "
+            yt_guard_history_append "HEAL" "${_yt_label} 403 自愈换 IP 成功"
+            _yt_item="${_yt_label}:已自愈"
+            _yt_summary="${_yt_summary}${_yt_item} "
+            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
         else
             _yt_streak=$(yt_guard_state_get "CH_${_yt_ch}_STREAK" "0")
             case "$_yt_streak" in ''|*[!0-9]*) _yt_streak=0 ;; esac
@@ -454,16 +503,27 @@ yt_guard_run() {
                 yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "$_yt_until"
                 yt_guard_state_set "CH_${_yt_ch}_STATUS" "COOLDOWN(${_yt_cool_sec}s)"
                 warp_log "YouTube 403 熔断: ${_yt_label} 连续 ${_yt_streak} 轮刷新失败，进入冷却 ${_yt_cool_sec}s"
-                _yt_summary="${_yt_summary}${_yt_label}:熔断(${_yt_cool_sec}s) "
+                yt_guard_history_append "COOLDOWN" "${_yt_label} 连续 ${_yt_streak} 轮失败，熔断冷却 ${_yt_cool_sec}s"
+                _yt_item="${_yt_label}:熔断(${_yt_cool_sec}s)"
+                _yt_summary="${_yt_summary}${_yt_item} "
+                yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             else
                 yt_guard_state_set "CH_${_yt_ch}_STATUS" "FAIL(${_yt_streak})"
                 warp_log "YouTube 403 自愈未脱离: ${_yt_label} 本轮刷新后仍为 403 (连败=${_yt_streak}/${YT_CIRCUIT_THRESHOLD})"
-                _yt_summary="${_yt_summary}${_yt_label}:仍403(${_yt_streak}) "
+                yt_guard_history_append "FAIL" "${_yt_label} 刷新后仍为 403 (连败=${_yt_streak}/${YT_CIRCUIT_THRESHOLD})"
+                _yt_item="${_yt_label}:仍403(${_yt_streak})"
+                _yt_summary="${_yt_summary}${_yt_item} "
+                yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             fi
         fi
     done
 
-    [ -n "$_yt_summary" ] && yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "$_yt_summary"
+    if [ -n "$_yt_summary" ]; then
+        yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "$_yt_summary"
+        yt_guard_state_set "YT_GUARD_MAIN_SUMMARY" "${_yt_main_summary:-$_yt_summary}"
+        yt_guard_history_append "CHECK" "$_yt_summary"
+        yt_guard_history_prune
+    fi
     if [ "$WARP_MODE" = "masque" ]; then
         rm -f /tmp/.sbox_masque_exit_cache 2>/dev/null || true
     else
@@ -643,6 +703,7 @@ yt_guard_reset() {
     yt_guard_reset_channels
     yt_guard_invalidate_aaaa_cache
     warp_log "YouTube 403 守护冷却状态已手动重置"
+    yt_guard_history_append "RESET" "手动重置熔断冷却与 AAAA 缓存"
     info "✅ 已清除所有通道的熔断冷却与 AAAA 缓存"
 }
 
@@ -720,7 +781,18 @@ yt_guard_show_home_summary() {
         ''|*[!0-9]*|0) ;;
         *) _yt_last_str=$(date -d "@$_yt_last" '+%H:%M:%S' 2>/dev/null || date -D '%s' -d "$_yt_last" '+%H:%M:%S' 2>/dev/null || printf '%s' "$_yt_last") ;;
     esac
-    _yt_sum=$(yt_guard_state_get "YT_GUARD_LAST_SUMMARY" "")
+    _yt_sum=$(yt_guard_state_get "YT_GUARD_MAIN_SUMMARY" "")
+    if [ -z "$_yt_sum" ]; then
+        _yt_sum=$(yt_guard_state_get "YT_GUARD_LAST_SUMMARY" "")
+        if [ -n "$_yt_sum" ]; then
+            if [ "$WARP_MODE" = "masque" ]; then
+                _yt_main_part=$(printf '%s' "$_yt_sum" | tr ' ' '\n' | grep 'MASQUE-主路' | head -n 1 || true)
+            else
+                _yt_main_part=$(printf '%s' "$_yt_sum" | tr ' ' '\n' | grep 'Kernel-通道1' | head -n 1 || true)
+            fi
+            [ -n "$_yt_main_part" ] && _yt_sum="$_yt_main_part"
+        fi
+    fi
     if [ -n "$_yt_sum" ]; then
         printf '  %b403 巡检%b   %b  %b|%b  %b上次 %s · %s%b\n' \
             "$C_D" "$C_N" "$_yt_state_txt" "$C_L" "$C_N" "$C_D" "$_yt_last_str" "$_yt_sum" "$C_N"
@@ -731,10 +803,21 @@ yt_guard_show_home_summary() {
 
     _yt_last_log=""
     if [ -f "$WARP_LOG" ]; then
-        _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | tail -n 1 || true)
+        if [ "$WARP_MODE" = "masque" ]; then
+            _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成' "$WARP_LOG" 2>/dev/null | grep -E 'MASQUE[- ]主路' | tail -n 1 || true)
+        else
+            _yt_last_log=$(grep -E 'YouTube 403 自愈|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | grep -E 'Kernel-通道1|通道 1 ' | tail -n 1 || true)
+        fi
+    fi
+    if [ -z "$_yt_last_log" ] && [ -f "$YT_GUARD_HISTORY" ]; then
+        if [ "$WARP_MODE" = "masque" ]; then
+            _yt_last_log=$(awk -F'|' '$3 == "HEAL" && $4 ~ /MASQUE[- ]主路/ { line = "[" $2 "] " $4 } END { if (line != "") print line }' "$YT_GUARD_HISTORY" 2>/dev/null || true)
+        else
+            _yt_last_log=$(awk -F'|' '$3 == "HEAL" && $4 ~ /Kernel-通道1/ { line = "[" $2 "] " $4 } END { if (line != "") print line }' "$YT_GUARD_HISTORY" 2>/dev/null || true)
+        fi
     fi
     printf '  %b最近换IP%b   %b%s%b\n' \
-        "$C_D" "$C_N" "$C_D" "${_yt_last_log:-暂无换 IP 记录}" "$C_N"
+        "$C_D" "$C_N" "$C_D" "${_yt_last_log:-暂无主路换 IP 记录}" "$C_N"
 }
 
 yt_guard_status() {
@@ -784,17 +867,52 @@ yt_guard_status() {
     fi
 }
 
+yt_guard_history_show() {
+    yt_guard_history_prune
+    menu_title "YouTube IPv6 403 巡检与自愈历史（近 ${YT_GUARD_HISTORY_DAYS} 天）"
+    if [ ! -s "$YT_GUARD_HISTORY" ]; then
+        warn "暂无近 ${YT_GUARD_HISTORY_DAYS} 天的 403 巡检历史记录"
+        echo "  提示: 开启自动守护或执行一次手动巡检后，将自动记录每次巡检与自愈事件。"
+        return 0
+    fi
+
+    awk -F'|' '
+        $3 == "CHECK" { checks++ }
+        $3 == "DEBOUNCE" { debounces++ }
+        $3 == "HEAL" { heals++ }
+        $3 == "FAIL" { fails++ }
+        $3 == "COOLDOWN" { cooldowns++ }
+        END {
+            printf "  统计概览  : 巡检 %d 次 | 防抖恢复 %d 次 | 自愈成功 %d 次 | 自愈失败 %d 次 | 熔断 %d 次\n",
+                checks+0, debounces+0, heals+0, fails+0, cooldowns+0
+        }
+    ' "$YT_GUARD_HISTORY"
+    echo "  日志文件  : $YT_GUARD_HISTORY"
+    echo "  ----------------------------------------------------------------"
+    echo "  【异常 / 防抖 / 自愈 / 熔断事件（近 ${YT_GUARD_HISTORY_DAYS} 天）】"
+    _yt_events=$(awk -F'|' '$3 != "CHECK" { printf "  [%s] [%-8s] %s\n", $2, $3, $4 }' "$YT_GUARD_HISTORY" 2>/dev/null | tail -n 50 || true)
+    if [ -n "$_yt_events" ]; then
+        printf '%s\n' "$_yt_events"
+    else
+        echo "  近 ${YT_GUARD_HISTORY_DAYS} 天无 403 异常、防抖或换 IP 记录"
+    fi
+    echo "  ----------------------------------------------------------------"
+    echo "  【最近 30 次巡检记录】"
+    awk -F'|' '$3 == "CHECK" { printf "  [%s] %s\n", $2, $4 }' "$YT_GUARD_HISTORY" 2>/dev/null | tail -n 30 || true
+}
+
 yt_guard_menu() {
     while true; do
         menu_title "YouTube IPv6 403 自动守护 [$(yt_guard_badge)]"
         menu_option 1 "开启 / 更新巡检周期（默认每 10 分钟，零常驻）"
         menu_option 2 "立即执行一次手动巡检（忽略冷却期）"
         menu_option 3 "查看守护状态与各通道冷却详情"
-        menu_option 4 "查看近期 WARP / 自愈日志"
-        menu_option 5 "重置熔断冷却状态"
-        menu_option 6 "关闭自动守护并清理定时任务"
+        menu_option 4 "查看 14 天巡检与自愈历史记录（备查）"
+        menu_option 5 "查看近期 WARP / 自愈日志"
+        menu_option 6 "重置熔断冷却状态"
+        menu_option 7 "关闭自动守护并清理定时任务"
         menu_option 0 "返回"
-        ask "请选择 [0-6]: "
+        ask "请选择 [0-7]: "
         _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_yt_sel" in
             1)
@@ -809,9 +927,10 @@ yt_guard_menu() {
                 pause
                 ;;
             3) yt_guard_status; pause ;;
-            4) tail -n 50 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 日志"; pause ;;
-            5) yt_guard_reset; pause ;;
-            6) yt_guard_disable; pause ;;
+            4) yt_guard_history_show; pause ;;
+            5) tail -n 50 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 日志"; pause ;;
+            6) yt_guard_reset; pause ;;
+            7) yt_guard_disable; pause ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入: $_yt_sel"; pause ;;
         esac
@@ -824,6 +943,7 @@ yt_guard_command() {
         on|enable) shift || true; yt_guard_enable "${1:-$YT_GUARD_DEFAULT_INTERVAL}" ;;
         off|disable) yt_guard_disable ;;
         status) yt_guard_status ;;
+        history|log) yt_guard_history_show ;;
         check|run)
             if [ "$_yt_sub" = "check" ]; then
                 yt_guard_run --manual
@@ -834,7 +954,7 @@ yt_guard_command() {
         reset) yt_guard_reset ;;
         menu) yt_guard_menu ;;
         *)
-            err "用法: sbox warp yt-guard [on [分钟]|off|status|check|reset|menu]"
+            err "用法: sbox warp yt-guard [on [分钟]|off|status|history|check|reset|menu]"
             return 2
             ;;
     esac
