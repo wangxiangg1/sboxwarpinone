@@ -3,7 +3,7 @@
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
 # 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
-# 版本    : 1.2.19
+# 版本    : 1.2.20
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.19"
+SCRIPT_VERSION="1.2.20"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -141,6 +141,15 @@ ask() {
     printf "%b›%b %b%s%b" "$C_G" "$C_N" "$C_W" "$1" "$C_N"
     read -r REPLY || exit 0
     REPLY=$(printf '%s' "$REPLY" | tr -d '\r')
+}
+
+ask_menu() {
+    printf "%b›%b %b%s%b" "$C_G" "$C_N" "$C_W" "$1" "$C_N"
+    while true; do
+        read -r REPLY || exit 0
+        REPLY=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        [ -n "$REPLY" ] && return 0
+    done
 }
 
 render_mem_bar() {
@@ -2743,7 +2752,7 @@ menu_strategy() {
     menu_option 4 "仅 IPv6 · UseIPv6"
     menu_option 5 "仅 IPv4 · UseIPv4"
     menu_option 0 "返回"
-    ask "请选择 [0-5]: "
+    ask_menu "请选择 [0-5]: "
     case "$REPLY" in
         1) _new="AsIs" ;;
         2) _new="UseIPv6v4" ;;
@@ -4394,8 +4403,8 @@ menu_warp_switch_lane() {
         menu_option 2 "锁定备路 (sbox-warp-2，仅在备路故障时由 watchdog 切回)"
         menu_option 3 "恢复自动（主路优先，取消锁定）"
         menu_option 0 "取消"
-        ask "请选择 [0-3]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-3]: "
+        case "$REPLY" in
             1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
             2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
             3) warp_switch_active_lane auto || true; warp_invalidate_exit_ip_cache; pause ;;
@@ -4412,8 +4421,8 @@ menu_warp_switch_lane() {
     menu_option 3 "锁定通道 3 (sboxwg3 / sbox-warp-3)"
     menu_option 4 "恢复三路自动优选 (sbox-warp-auto)"
     menu_option 0 "取消"
-    ask "请选择 [0-4]: "
-    case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+    ask_menu "请选择 [0-4]: "
+    case "$REPLY" in
         1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
         2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
         3) warp_switch_active_lane 3 || true; warp_invalidate_exit_ip_cache; pause ;;
@@ -5475,13 +5484,13 @@ menu_warp_advanced() {
                 menu_option 4 "切换 nativetun 备路协议（${_mq_bak_lbl}）"
                 menu_option 5 "${C_R}彻底卸载 MASQUE${C_N}（先安全切回直连再清理）"
                 menu_option 0 "返回"
-                ask "请选择 [0-5]: "
+                ask_menu "请选择 [0-5]: "
             else
                 menu_option 4 "${C_R}彻底卸载 MASQUE${C_N}（先安全切回直连再清理）"
                 menu_option 0 "返回"
-                ask "请选择 [0-4]: "
+                ask_menu "请选择 [0-4]: "
             fi
-            _wa_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+            _wa_sel="$REPLY"
             case "$_wa_sel" in
                 1)
                     if ! masque_choose_arch_menu; then
@@ -5521,7 +5530,6 @@ menu_warp_advanced() {
                     fi
                     ;;
                 0|q|Q) return 0 ;;
-                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         else
@@ -5532,8 +5540,8 @@ menu_warp_advanced() {
             menu_option 4 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
             menu_option 5 "${C_R}停用并移除 WARP 接口${C_N}（恢复原出站）"
             menu_option 0 "返回"
-            ask "请选择 [0-5]: "
-            _wa_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+            ask_menu "请选择 [0-5]: "
+            _wa_sel="$REPLY"
             case "$_wa_sel" in
                 1) run_warp_install_flow; pause ;;
                 2) warp_repair_once; pause ;;
@@ -5557,7 +5565,6 @@ menu_warp_advanced() {
                     pause
                     ;;
                 0|q|Q) return 0 ;;
-                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         fi
@@ -5594,8 +5601,8 @@ run_warp_setup() {
         menu_option 5 "YouTube 403 自动守护${_yt_badge}"
         menu_option 6 "高级设置" "换模式 / 架构 / 保活 / 重注册 / 卸载"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-6]: "
-        _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        ask_menu "请选择 [0-6]: "
+        _warp_choice="$REPLY"
         case "$_warp_choice" in
             1)
                 if [ "$WARP_MODE" = "masque" ]; then
@@ -5630,7 +5637,6 @@ run_warp_setup() {
             5) yt_guard_menu ;;
             6) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
         esac
     done
@@ -8876,8 +8882,8 @@ yt_guard_menu() {
         menu_option 4 "重置熔断冷却状态"
         menu_option 5 "关闭自动守护并清理定时任务"
         menu_option 0 "返回"
-        ask "请选择 [0-5]: "
-        _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        ask_menu "请选择 [0-5]: "
+        _yt_sel="$REPLY"
         case "$_yt_sel" in
             1)
                 ask "请输入巡检周期（分钟，支持 5/6/10/12/15/20/30/60/120..1440）[默认 10]: "
@@ -8934,40 +8940,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBnUDJ4ZmcxOGN2Q2ZYWWM5
-a2Jlb2FRIDE0CkVvSWZQTXh2OFptOVNtVTRNbEVINjMxejJtSkVEbHU2YU16ai9l
-V1Jpc00KLS0tIDd4R3NaVE1lWGc5ZHlCakZVdGZldjI0eXMzUTIwZjFVaVQ4d28y
-UktHbG8K0i0qrALAXR0clFqwC07P/LpeKL7sCxVj7Qd3gzVeGYy0MsiWAHN8qwVH
-Hw0mIVwiBaO64rjvF5LQQBm42xieOEjMJSxXx7Qse+I0cn3bS2gp4usPO+A1mazI
-LNque3rbsSOv3m3Ly1aG1EkApDwqjmp/CRJVPqLyy9YQvJtwXy8KUYWrg8knEjPk
-w3mScj92sHif91Loh6FHD4KtWqxptcFExfDJfRw8+KZLlpvE3Qh4wGwfLMPsjlHW
-/cybhBDkfOzQ++LUDJ4nRmI+j9vkK+EQ/vIt8aZAo6S8VyVsLNtVA9UMYd/Cz4QB
-0mP2oTDxb754dyQbfUzjf2fPfA1N2F4trj/N4THrVf7kMXhy9hwCm0Xv5VGRvyX3
-lDlRTCYXbixyokNSNPxsLFMsFy+pgFQAqukhDFyce5yvgFTxNwwsJ3hDwC0osFhf
-ZlZq0kBbwPAj1eSxiUgqQqqHT+AU/OzraTjizgZ5I4EpqZ9a3zMo5Of/RyJG33PF
-lptDXJMwbwg/CE/m9ojx4CXUo2KQ1NbKhlkk6kj92W3QhN+elJA4G5Z80gAsIEqu
-phyh4bUbs0U0ccaht9l7Ru/rCgaZbPC8t18f2+naK/JNjp6WQW02+HrFVkuNafXT
-Qh75atX40N96PT721xxzOp1bx648KtNRHiIcFWFHdBaTfuPEO/NzY4hom1g5lh+l
-wuUBRX2+BuY0R+aN296XtDPSOW2eGX40ZUfvmrG6MKX8W0Z5vijBaGrzb4Fz+bMC
-iT1Hk7wcWx6Xl+QAiBTi1W6O3tC9eauC797ebXpFhTBHTGmLJXq0yueb8ohn1bXF
-3ZtibHkNbcbqNFWYe3n5Lm4YGna0h/bt6o8xPY3HeX6Lt6q/Mnr/UaXwbMTzOssz
-hdL1qg9El5dIFN8vB+bfxmrdpCktNFsTEhriMmcS9Ol7XmLs5PKGZYjaO40Zje0o
-8U5e4ySFGlmevcyD038WsNWOLSCsS6RY1SxyhHfOKJIzYjyg2T8WYWrrp3hkfExJ
-WzPpIrBq0n5Mb3xYizXAaeIk7Y4Jrqpw0TTJ6zUJA2pQt7rClD9x2h7TjfttU9Q9
-IkQabN6cI7Z03HA0Z7XoFGzOmGxw2JI25oJ63wljSCMG0kyPZj/dIVeZit5aIYWh
-9pMmtWWX3gF44zmaTHAHlBwdHgTkcvjiPakZlbYZ+qaW6kZNpMIlOqg52w/hrWrp
-gdwsqSq3ap4lSBUyR8KCc2Wqf58u2GJuH9Ysf8EmeqyiW5zUKU7mN2Uz33KcAVnl
-jJ9ZCd1flHUsOjmi29/QIKk2bx3DlrtaZOE9LCxCidlHbCg6xqWejglz4+acqohv
-U7uk0CWWOa6cP+ykDGq2muyFrP1doiWXZWkD1dC3ZSh3+a301dIkzLtYE1gh/Lux
-5s7CdqS9dmQBE23JEdY+lMMl52ydDEnBFz+gBK/u2+VuTOPgbtJIqCwDsdiiYrHs
-LLSflNv3F+GTPrt3syb1Tu+oSDzrAuydkVkYVGSGTpUDfyna/AZlB+vJPtdqbTXH
-pBZFUkBxwyzDmQCgTQ/M0yoRykSZHhq4Y8GMgkXAuJxXsudd8jfZMXQlHpZgYZcu
-46hIYitJ4mdcpR0aveWG0DOv37YrAd/vkhCyPB4jv80iOhGmurgbDpRH5okcSTr0
-+n8OBHd+iCPhHAylTwD5t4WF9qEIXJH+BPZIxZCaWGatlvWikRVjn0FFuPTpRF+1
-mvO0qcxVyjWVHw5oUKUilh+5wKBS5l5XEXBMw+WBBHR3RCtMaDF8Pnweq07MpeDn
-jB7+gXMfpnlWKJ/1ZNM8rM4I2f/HtkOnxbB+7FfP4D+HlWaQzNh2Gn0vOohnLSuU
-cMNth3YpDaG4b9zjtS7IYuVE4hhpb7EP3PPxo5x62yC0DK7lc0AAFnNXWWYqfo77
-RS0FVExAVY6QBmhcBFZg8pIWaCqf
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBHQ2hEeDB2YTFqWXpldVhS
+ZCtVOFZRIDE0Cm95dWtZcC9Za0c0WjVxZEZlcXNscG1uUHB4NHVnZHZhSDBCRE5Y
+dkN3MkUKLS0tIFdnT0VXenhvMHZOTWx4VXdwNnRPdFpnZ2dtTkVzL3ZHOXg1ZUE3
+ZzVPbTAKpaVmeu3UmtqtwDiU5wwFkiSFbzz1kJAfT2AEb+23AFJlGSd+9+1sO09w
+oX/ALyhcd4ZNdX42rWY0Uyvu/p3fdXRO2UgKtLGC4cUm5X9LJHUkLfC1gQZmZVno
+LaPldL8IAin3rtOmNg6c3uemEjTZO5Ha8vv9CwIyXl1X6pILSnsqk7RVijP12or6
+Tj9jaKzvBoQ7lgCGsqMeGMNo6bTFCdhCwMyUfUmnUDTrwNi7wV45VfpOjgxvT9D5
+xBfrxFYqQSGQ/h8GsgWy+gI058h0yDFm0sMRb47jj8se11l9U0vdg+ZLkRkT4S7V
+qH7EkDz/R7Ividj7w1ZMAk+LY7kXSi0Y2LELWIUukRcTEmUKTR7t543g3YA2X6wi
+g8HEpUdnGHX2mpjqt5RJoFxbOWbmDUlkmhwF1x375xhZzpmwQ9wVoToUn39MQ+lA
+mqGEy0rjSjLki/e8TCKlOd+sC5mZS6lnWAgysnwdkOmrI9moM+xwRznVkTO+xNz5
+eoDEYV12G+mh3xCBDbc1P12atL+JEjA+8M3aXb9FXIW34d90tbGLmv82K5+Q5Exp
+QnRxWuIv/a8b+hzME8eP5LcxS0NtQRdIjJ/+UtTdRuPJmkRbFcISHZmpuN6iYTaj
+318ZwPnH4wQv9mmw8BHe4CBI36W18T7RctdCd+VOemROh7F2lvjpWusQbvpQ4MtO
+IyGkDOlbI8ONgwk+O9X9pZBBG6mBpBS39eOy7RVTXOUZvYTdkdVtM0J+QIXdkCOU
+qvwrDHqpvJwkVOTBN+wat2PMG0vEXl9KHpDoECFvk2VreRGNHJQ9W35cUP8pKQXy
+H+u2FZ/+DJvOZam6QLwSt6AjAOLiyYT89r1+8vK+RRQXVvBfVf+hLkD7Ok2FH0bI
+dWzJLw0TPl9yjvlR/rYILmwWy73IhADRg8mzFJFcahOc1DoKiSpdIA8Y9REzTBZj
+UP+/mcyD8xwWheg3m3DTgcfYOWhZIysvnacvrqXX6oaMaPRj/1zeNyuA1EIhKqwY
+uW7q4jXmoWAPVGUuBWQIeNq6zKnuE4FU2wmDHPCi/m+nR6YuXH/zYJhYlHvFGrAt
+oPQq22+PlVB++anE7UfaOK5NCtJJafL+rNRChvV95Q1icNg2LeRVMMb4HELsOVR2
+GcJ9A/LKfkcoFq7i7JOyiM1eZCBU6RBbfIm2oZ2e5fE9Zml1gtxXsFIcWQWoCGu+
+VtHzvqzm7cutARdZUt8AFeTtDY1wfSrArqW1ld21ezgRvUXZ7ezOjCDFKZKNyXTE
+TB3o2f+IRgI8+Z21emIcpsK0/4iuKQwxeO7Vkt2OoQtF+m6+JPeK2xApa+nu0z38
+O4rykM5czy1wNBLajjws984chi3x9+JZQzJD08HisWrTXQHQAP3B4KWZ54Q/7Hi4
+FkGOQKWGbWb82w8wUuJgkZc4Jmv4WhwIklX9rGHNkGsoeOK5gPAZzq7Nyehr7guZ
+Uv0A+lWdFQ0Gs0ucqIzSS4z1NsqDjQg4rIIQ05VDdVhRbThglQ/MtJ+sw/K6eTKx
+/y00dV7h2WSPYEMWL8pw4xQxW3yo55EYf7tsYSc3J7kgKlAD8DtyljUm3cqJc6S3
+Zu5uwUGBTIP0fNj9ccigwpQ6HagTzd3N60I1CAbF1knqCjzxg2QbfuzFYvOrmkgc
+K3XcjgEVLknWPdp5JgCQg9nmZbMyd1ipkBTDODfOogfEfDSP3P2lNFg/pagpxAqi
+YB8N6Xkf4ld8EQPD8bZA+fA8+BYVWeh2RvoS2qzPB2i3DM+lPLw9VVkeGwYD4QFq
+KSddxFC3HabqFAGMUArVA8UPPqj42qOfxcB4LwubR9DWbDUWcbLZZ9DdNMD9qRG7
+Piot/WY+kMaY4T/xneRHE1wfLRGaBLUG419QSYNvP/w9iL552SSlXneyO5IwZjvM
+ExT1zrG8rtMjUN9kPnmVl7K2WaXj
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -9124,15 +9130,14 @@ menu_node_mgmt() {
         menu_option 4 "删除节点"
         menu_option 5 "配置 WS 的 Cloudflare Origin TLS"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-5]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-5]: "
+        case "$REPLY" in
             1) show_links_menu; pause ;;
             2) menu_add_node ;;
             3) menu_modify_node ;;
             4) menu_delete_node ;;
             5) menu_tls_setup ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9149,8 +9154,8 @@ menu_service_net() {
         menu_option 6 "重新探测主机 IP（并刷新缓存）"
         menu_option 7 "清空日志文件（仅 OpenRC / 无 init）"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-7]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-7]: "
+        case "$REPLY" in
             1) restart_and_check; pause ;;
             2) svc stop >/dev/null 2>&1; sleep 1; core_pid >/dev/null && err "❌ 停止失败" || info "✅ 已停止"; pause ;;
             3) show_log 50; pause ;;
@@ -9159,7 +9164,6 @@ menu_service_net() {
             6) detect_ip force; warp_invalidate_exit_ip_cache; info "✅ 已刷新主机与 WARP 出口探测缓存"; pause ;;
             7) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE"; pause ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9173,8 +9177,8 @@ menu_ui_theme() {
         menu_option 3 "16 标准色" "兼容老旧终端的标准 ANSI 高亮配色"
         menu_option 4 "无色模式" "关闭全部 ANSI 颜色"
         menu_option 0 "返回"
-        ask "请选择 [0-4]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-4]: "
+        case "$REPLY" in
             1) UI_COLOR_MODE="auto" ;;
             2) UI_COLOR_MODE="256" ;;
             3) UI_COLOR_MODE="16" ;;
@@ -9199,15 +9203,14 @@ menu_system_maint() {
         menu_option 4 "界面配色" "自动 / 256黑绿 / 16色 / 无色（当前: ${UI_COLOR_MODE:-auto}）"
         menu_option 5 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-5]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-5]: "
+        case "$REPLY" in
             1) update_self; pause ;;
             2) update_core; pause ;;
             3) repair_autostart; pause ;;
             4) menu_ui_theme ;;
             5) uninstall_all && exit 0; pause ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9238,14 +9241,13 @@ main_menu() {
         menu_option 4 "更新与维护" "更新脚本 / 更新核心 / 体检 / 配色 / 卸载"
         menu_option 0 "退出"
         line
-        ask "请输入数字 [0-4]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请输入数字 [0-4]: "
+        case "$REPLY" in
             1) menu_node_mgmt ;;
             2) run_warp_setup; warp_invalidate_exit_ip_cache ;;
             3) menu_service_net ;;
             4) menu_system_maint ;;
             0|q|Q) exit 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
