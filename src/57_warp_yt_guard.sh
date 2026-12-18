@@ -326,8 +326,11 @@ yt_guard_refresh_and_verify_channel() {
                 [ "$_yt_try" -le "$_yt_max_tries" ] && sleep 2
             done
             if [ "$_yt_role" = "main" ] && [ "$_yt_keep_bak" = "1" ] && [ "$_yt_healed" = "1" ]; then
-                command -v warp_clash_api_select >/dev/null 2>&1 && \
+                _yt_pin_val=""
+                command -v warp_get_pin_lane >/dev/null 2>&1 && _yt_pin_val=$(warp_get_pin_lane 2>/dev/null || true)
+                if [ "$_yt_pin_val" != "sbox-warp-2" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
                     warp_clash_api_select "sbox-warp-auto" "sbox-warp-1" >/dev/null 2>&1 || true
+                fi
             fi
             [ "$_yt_healed" = "1" ] && return 0
             return 1

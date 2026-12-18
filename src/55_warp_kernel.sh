@@ -1066,6 +1066,7 @@ menu_warp_switch_lane() {
     if [ "$WARP_MODE" = "masque" ]; then
         if ! command -v masque_is_dual_arch >/dev/null 2>&1 || ! masque_is_dual_arch; then
             warn "⚠️ 当前为 MASQUE 单路模式，无需切换通道"
+            pause
             return 0
         fi
         _mw_pin=$(warp_get_pin_lane 2>/dev/null || true)
@@ -1077,9 +1078,9 @@ menu_warp_switch_lane() {
         menu_option 0 "取消"
         ask "请选择 [0-3]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-            1) warp_switch_active_lane 1 ;;
-            2) warp_switch_active_lane 2 ;;
-            3) warp_switch_active_lane auto ;;
+            1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
+            2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
+            3) warp_switch_active_lane auto || true; warp_invalidate_exit_ip_cache; pause ;;
             *) return 0 ;;
         esac
         return 0
@@ -1095,10 +1096,10 @@ menu_warp_switch_lane() {
     menu_option 0 "取消"
     ask "请选择 [0-4]: "
     case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-        1) warp_switch_active_lane 1 ;;
-        2) warp_switch_active_lane 2 ;;
-        3) warp_switch_active_lane 3 ;;
-        4) warp_switch_active_lane auto ;;
+        1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
+        2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
+        3) warp_switch_active_lane 3 || true; warp_invalidate_exit_ip_cache; pause ;;
+        4) warp_switch_active_lane auto || true; warp_invalidate_exit_ip_cache; pause ;;
         *) return 0 ;;
     esac
 }
@@ -1137,7 +1138,7 @@ warp_ensure_fallback_state() {
         return 0
     fi
     _warp_cur_final=$(jq -r '.route.final // "direct"' "$CONF_FILE" 2>/dev/null || printf 'direct')
-    if [ "$_warp_cur_final" = "sbox-warp-auto" ]; then
+    if warp_is_managed_final "$_warp_cur_final"; then
         warp_write_fallback_state "warp" 0 0 0
     else
         warp_write_fallback_state "direct" 0 0 0
@@ -1491,7 +1492,7 @@ warp_install_body() {
         warp_cleanup_interfaces
         err "❌ 3 路 WARP 接口均未通过出口验证，已清理本次创建的接口与路由，sing-box 路由保持原样"
         warn "💡 若全部端点均 0 B received 握手失败，可能是宿主机屏蔽了 WireGuard UDP；"
-        warn "   建议在 [3] WARP 出口管理 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
+        warn "   建议在 [2] WARP 出口 -> [6] 高级设置 -> [4] 切换为「WARP MASQUE (usque)」模式（全 UDP 被封可选 --http2 或双路热备）。"
         return 1
     fi
     if ! warp_install_service; then
@@ -1508,14 +1509,14 @@ warp_install_body() {
         warp_stop_service >/dev/null 2>&1 || true
         warp_remove_service >/dev/null 2>&1 || true
         if warp_build_restore_config "$_warp_tmp" && "$CORE_BIN" check -c "$_warp_tmp" >/dev/null 2>&1 && warp_commit_config "$_warp_tmp"; then
-            rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE"
+            rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE" "$WARP_PIN_FILE"
             warp_cleanup_interfaces
         else
             warn "原 sing-box 出站未能恢复，WARP 接口保留以免中断现有连接"
         fi
         return 1
     fi
-    rm -f "$WARP_PAUSE_FLAG"
+    rm -f "$WARP_PAUSE_FLAG" "$WARP_PIN_FILE"
     warp_write_fallback_state "warp" 0 0 0 || true
     command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "wg"
     if [ "$_warp_ok_count" -eq 3 ]; then
@@ -1903,10 +1904,10 @@ warp_refresh_slot_ip() {
             if warp_apply_interface "$_warp_slot" "$_warp_ep_try"; then
                 sleep 1
                 _warp_ep_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
-                if [ -n "$_warp_ep_ip" ] && [ -n "$_warp_init_ip" ] && [ "$_warp_ep_ip" != "$_warp_init_ip" ]; then
+                if [ -n "$_warp_ep_ip" ] && { [ -z "$_warp_init_ip" ] || [ "$_warp_ep_ip" != "$_warp_init_ip" ]; }; then
                     warp_update_account_state "$_warp_slot" "$_warp_ep_try" 0 0 0 >/dev/null 2>&1 || true
-                    warp_log "通道 $_warp_slot 切换端点换 IP 成功 (${_warp_init_ip} -> $_warp_ep_ip, 端点=$_warp_ep_try)"
-                    info "✅ 通道 $_warp_slot 免重注册换 IP 成功: ${_warp_init_ip} -> $_warp_ep_ip（端点: $_warp_ep_try）"
+                    warp_log "通道 $_warp_slot 切换端点换 IP 成功 (${_warp_init_ip:-未知} -> $_warp_ep_ip, 端点=$_warp_ep_try)"
+                    info "✅ 通道 $_warp_slot 免重注册换 IP 成功: ${_warp_init_ip:-未知} -> $_warp_ep_ip（端点: $_warp_ep_try）"
                     return 0
                 elif [ -n "$_warp_ep_ip" ]; then
                     info "   端点 $_warp_ep_try 探测 IPv4 仍为: $_warp_ep_ip"
@@ -2086,7 +2087,7 @@ menu_masque_refresh_flow() {
         1|main) _mq_tgt="main" ;;
         2|backup) _mq_tgt="backup" ;;
         all) _mq_tgt="all" ;;
-        *) warn "无效目标: $_mq_tgt"; return 1 ;;
+        *) warn "无效目标: $_mq_tgt"; pause; return 1 ;;
     esac
     menu_title "选择 MASQUE 刷新 / 换 IP 方式"
     menu_option 1 "仅重启换 IP（不重注册，校验 IPv4 变化，最多重试 3 次）"
@@ -2287,7 +2288,7 @@ run_warp_setup() {
                     pause
                 fi
                 ;;
-            2) menu_warp_switch_lane; warp_invalidate_exit_ip_cache; pause ;;
+            2) menu_warp_switch_lane ;;
             3)
                 if [ "$WARP_MODE" = "masque" ]; then
                     masque_status

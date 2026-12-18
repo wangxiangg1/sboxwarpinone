@@ -1503,20 +1503,39 @@ masque_show_channel_summary() {
             "$C_Y" "$C_N" "$(masque_lane_disp backup)" "$_mq_badge2" "$C_D" "$C_N" "$C_W" "${_mq_v4_2:-未获取}" "$C_N" "$C_D" "$C_N" "$C_W" "${_mq_v6_2:-未获取}" "$C_N" "$_mq_lat2"
     fi
     if ! masque_is_tun_arch && masque_supports_nativetun >/dev/null 2>&1; then
-        printf '  %b优化提示%b  检测到 TUN 就绪，可在 WARP 菜单 [1] 切往高性能 nativetun-dual\n' "$C_Y" "$C_N"
+        printf '  %b优化提示%b  检测到 TUN 就绪，可在 WARP 菜单 [6] 高级设置 -> [1] 切往高性能 nativetun-dual\n' "$C_Y" "$C_N"
     fi
 }
 
 masque_wait_tunnel_ready() {
     _mq_wt_p="$1"
+    _mq_wt_mode="${2:-any}"
     _mq_wt_try=0
     while [ "$_mq_wt_try" -lt 5 ]; do
         _mq_wt_res=$(masque_probe_port "$_mq_wt_p")
-        _mq_wt_wok="${_mq_wt_res##*|}"
-        _mq_wt_rest="${_mq_wt_res%|*}"
-        _mq_wt_v6="${_mq_wt_rest#*|}"
-        if [ "$_mq_wt_wok" = "on" ] && [ -n "$_mq_wt_v6" ] && [ "$_mq_wt_v6" != "未获取" ]; then
-            return 0
+        _mq_wt_v4="${_mq_wt_res%%|*}"
+        _mq_wt_rest="${_mq_wt_res#*|}"
+        _mq_wt_v6="${_mq_wt_rest%%|*}"
+        _mq_wt_wok="${_mq_wt_rest#*|}"
+        if [ "$_mq_wt_wok" = "on" ]; then
+            case "$_mq_wt_mode" in
+                v4)
+                    if [ -n "$_mq_wt_v4" ] && [ "$_mq_wt_v4" != "未获取" ]; then
+                        return 0
+                    fi
+                    ;;
+                v6)
+                    if [ -n "$_mq_wt_v6" ] && [ "$_mq_wt_v6" != "未获取" ]; then
+                        return 0
+                    fi
+                    ;;
+                *)
+                    if { [ -n "$_mq_wt_v4" ] && [ "$_mq_wt_v4" != "未获取" ]; } || \
+                       { [ -n "$_mq_wt_v6" ] && [ "$_mq_wt_v6" != "未获取" ]; }; then
+                        return 0
+                    fi
+                    ;;
+            esac
         fi
         sleep 2
         _mq_wt_try=$((_mq_wt_try + 1))
@@ -1659,7 +1678,7 @@ masque_install_body() {
         return 1
     fi
 
-    rm -f "$WARP_PAUSE_FLAG"
+    rm -f "$WARP_PAUSE_FLAG" "$WARP_PIN_FILE"
     command -v yt_guard_on_mode_switch >/dev/null 2>&1 && yt_guard_on_mode_switch "masque"
     info "✅ WARP MASQUE (${MASQUE_ARCH}) 已接入 sing-box (tag: sbox-warp-auto)"
 }
@@ -1774,6 +1793,7 @@ masque_refresh_one_nolock() {
     _mq_changed=0
     _mq_ready=0
     while [ "$_mq_rf_try" -le "$_mq_max_tries" ]; do
+        _mq_ready=0
         [ "$_mq_rf_try" -le 1 ] || sleep 2
         if [ "$_mq_max_tries" -gt 1 ]; then
             info "🔄 正在第 ${_mq_rf_try}/${_mq_max_tries} 次重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（不重注册）..."
@@ -1785,7 +1805,7 @@ masque_refresh_one_nolock() {
             _mq_rf_try=$((_mq_rf_try + 1))
             continue
         fi
-        if ! masque_wait_tunnel_ready "$_mq_port"; then
+        if ! masque_wait_tunnel_ready "$_mq_port" "$_mq_mode"; then
             warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
             _mq_rf_try=$((_mq_rf_try + 1))
             continue
@@ -1863,9 +1883,20 @@ masque_refresh_ips() (
         any|v4|v6) ;;
         *) err "用法: sbox warp refresh [all|1|2] [any|v4|v6] [次数]"; exit 2 ;;
     esac
-    case "$_mq_tries" in ''|*[!0-9]*|0) _mq_tries=1 ;; esac
-    [ "$_mq_tries" -gt 10 ] && _mq_tries=10
-    [ "$_mq_mode" = "any" ] && _mq_tries=1
+    if [ "$_mq_mode" = "any" ]; then
+        _mq_tries=1
+    else
+        case "$_mq_tries" in
+            ''|*[!0-9]*|0)
+                err "❌ 尝试次数必须为正整数"
+                exit 2
+                ;;
+        esac
+        if [ "$_mq_tries" -gt 10 ]; then
+            warn "⚠️ 尝试次数上限为 10，已自动调整为 10"
+            _mq_tries=10
+        fi
+    fi
     case "$_mq_target" in
         1|main)
             masque_refresh_one_nolock "main" 0 "$_mq_mode" "$_mq_tries" || exit 1
@@ -1935,6 +1966,8 @@ masque_reregister_one_nolock() {
     _mq_rr_try=1
     _mq_new_v4=""
     _mq_new_v6=""
+    _mq_last_good_v4="$_mq_old_v4"
+    _mq_last_good_v6="$_mq_old_v6"
     _mq_ok=0
     _mq_changed=0
     while [ "$_mq_rr_try" -le "$_mq_max_tries" ]; do
@@ -1949,12 +1982,13 @@ masque_reregister_one_nolock() {
             _mq_changed=1
             break
         fi
-        if ! masque_restart_one_svc "$_mq_svc" || ! masque_wait_tunnel_ready "$_mq_port"; then
+        if ! masque_restart_one_svc "$_mq_svc" || ! masque_wait_tunnel_ready "$_mq_port" "$_mq_mode"; then
             warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try} 次重注册后隧道未就绪"
             if [ -n "$_mq_bak" ] && [ -s "$_mq_bak" ]; then
                 cp -f "$_mq_bak" "$_mq_conf" && chmod 600 "$_mq_conf" 2>/dev/null || true
                 masque_restart_one_svc "$_mq_svc" >/dev/null 2>&1 || true
-                warn "↩️ 已自动回滚为重注册前账号"
+                masque_wait_tunnel_ready "$_mq_port" "any" >/dev/null 2>&1 || true
+                warn "↩️ 已自动回滚为上一份可用账号"
             fi
             _mq_rr_try=$((_mq_rr_try + 1))
             continue
@@ -1967,6 +2001,11 @@ masque_reregister_one_nolock() {
         _mq_new_v6=${_mq_new_rest%%|*}
         [ "$_mq_new_v4" = "未获取" ] && _mq_new_v4=""
         [ "$_mq_new_v6" = "未获取" ] && _mq_new_v6=""
+        _mq_last_good_v4="$_mq_new_v4"
+        _mq_last_good_v6="$_mq_new_v6"
+        if [ -n "$_mq_bak" ]; then
+            cp -f "$_mq_conf" "$_mq_bak" 2>/dev/null && chmod 600 "$_mq_bak" 2>/dev/null || true
+        fi
 
         case "$_mq_mode" in
             v4)
@@ -2009,12 +2048,12 @@ masque_reregister_one_nolock() {
         err "❌ ${_mq_lbl} 重注册未成功，已尽力保留原账号"
         return 1
     fi
-    warp_log "MASQUE ${_mq_lbl} 重注册完成 (IPv4: ${_mq_old_v4:-未知} -> ${_mq_new_v4:-未知} | IPv6: ${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知})"
+    warp_log "MASQUE ${_mq_lbl} 重注册完成 (IPv4: ${_mq_old_v4:-未知} -> ${_mq_last_good_v4:-未知} | IPv6: ${_mq_old_v6:-未知} -> ${_mq_last_good_v6:-未知})"
     if [ "$_mq_changed" = "1" ]; then
-        info "✅ ${_mq_lbl} 重注册生效: IPv4 ${_mq_old_v4:-未知} -> ${_mq_new_v4:-未知} | IPv6 ${_mq_old_v6:-未知} -> ${_mq_new_v6:-未知}"
+        info "✅ ${_mq_lbl} 重注册生效: IPv4 ${_mq_old_v4:-未知} -> ${_mq_last_good_v4:-未知} | IPv6 ${_mq_old_v6:-未知} -> ${_mq_last_good_v6:-未知}"
         return 0
     fi
-    warn "⚠️ ${_mq_lbl} 重注册 ${_mq_max_tries} 次后目标 IP 未变化（IPv4: ${_mq_new_v4:-未知} | IPv6: ${_mq_new_v6:-未知}），Cloudflare 同 PoP 共享 NAT 常见。"
+    warn "⚠️ ${_mq_lbl} 重注册 ${_mq_max_tries} 次后目标 IP 未变化（当前 IPv4: ${_mq_last_good_v4:-未知} | IPv6: ${_mq_last_good_v6:-未知}），Cloudflare 同 PoP 共享 NAT 常见。"
     return 1
 }
 
@@ -2031,6 +2070,20 @@ masque_reregister() (
         any|v4|v6) ;;
         *) err "用法: sbox warp masque reregister [all|main|backup] [次数] [any|v4|v6]"; exit 2 ;;
     esac
+    if [ "$_mq_mode" = "any" ]; then
+        _mq_tries=1
+    else
+        case "$_mq_tries" in
+            ''|*[!0-9]*|0)
+                err "❌ 尝试次数必须为正整数"
+                exit 2
+                ;;
+        esac
+        if [ "$_mq_tries" -gt 10 ]; then
+            warn "⚠️ 尝试次数上限为 10，已自动调整为 10"
+            _mq_tries=10
+        fi
+    fi
     case "$_mq_target" in
         1|main)
             masque_reregister_one_nolock "main" "$_mq_tries" "$_mq_mode" || exit 1
@@ -2060,7 +2113,11 @@ masque_pause() (
     _mq_cur=$(jq -r '.route.final // "direct"' "$CONF_FILE" 2>/dev/null || printf 'direct')
     if [ ! -f "$WARP_ROUTE_BACKUP" ]; then
         mkdir -p "$WARP_DIR" || exit 1
-        [ "$_mq_cur" != "sbox-warp-auto" ] && printf '%s\n' "$_mq_cur" > "$WARP_ROUTE_BACKUP" || printf 'direct\n' > "$WARP_ROUTE_BACKUP"
+        if ! warp_is_managed_final "$_mq_cur" && [ -n "$_mq_cur" ]; then
+            printf '%s\n' "$_mq_cur" > "$WARP_ROUTE_BACKUP" || exit 1
+        else
+            printf 'direct\n' > "$WARP_ROUTE_BACKUP" || exit 1
+        fi
         chmod 600 "$WARP_ROUTE_BACKUP" 2>/dev/null || true
     fi
     _mq_target=$(warp_fallback_target)
@@ -2086,7 +2143,13 @@ masque_resume() (
     _mq_tmp="${CONF_DIR}/config.masque.res.$$"
     masque_build_singbox_config "$_mq_tmp" && "$CORE_BIN" check -c "$_mq_tmp" >/dev/null 2>&1 && warp_commit_config "$_mq_tmp" || { rm -f "$_mq_tmp"; exit 1; }
     rm -f "$WARP_PAUSE_FLAG"
-    info "✅ 已恢复 WARP MASQUE 自动出站 (sbox-warp-auto)"
+    _mq_pin_val=$(warp_get_pin_lane 2>/dev/null || true)
+    if masque_is_dual_arch && [ "$_mq_pin_val" = "sbox-warp-2" ] && command -v warp_clash_api_select >/dev/null 2>&1; then
+        warp_clash_api_select "sbox-warp-auto" "sbox-warp-2" >/dev/null 2>&1 || true
+        info "✅ 已恢复 WARP MASQUE 出站 (sbox-warp-2，已锁定备路)"
+    else
+        info "✅ 已恢复 WARP MASQUE 自动出站 (sbox-warp-auto)"
+    fi
 )
 
 masque_uninstall() (
