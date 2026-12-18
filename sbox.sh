@@ -3,7 +3,7 @@
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
 # 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
-# 版本    : 1.2.17
+# 版本    : 1.2.18
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.17"
+SCRIPT_VERSION="1.2.18"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -5416,15 +5416,21 @@ menu_masque_refresh_flow() {
         1)
             ask "最大重试次数 [默认 3，上限 10]: "
             _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
-            masque_refresh_ips "$_mq_tgt" "v4" "$_mq_n"
+            masque_refresh_ips "$_mq_tgt" "v4" "$_mq_n" || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         2)
-            masque_refresh_ips "$_mq_tgt" "any" 1
+            masque_refresh_ips "$_mq_tgt" "any" 1 || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         3)
             ask "重注册最大尝试次数 [默认 3，上限 10]: "
             _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
-            masque_reregister "$_mq_tgt" "$_mq_n" "v4"
+            masque_reregister "$_mq_tgt" "$_mq_n" "v4" || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         *) return 0 ;;
     esac
@@ -5451,6 +5457,7 @@ menu_masque_reregister_flow() {
         _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
     fi
     masque_reregister "$_mq_tgt" "$_mq_n" "$_mq_m"
+    warp_invalidate_exit_ip_cache
 }
 
 menu_warp_advanced() {
@@ -5513,6 +5520,7 @@ menu_warp_advanced() {
                     fi
                     ;;
                 0|q|Q) return 0 ;;
+                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         else
@@ -5548,6 +5556,7 @@ menu_warp_advanced() {
                     pause
                     ;;
                 0|q|Q) return 0 ;;
+                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         fi
@@ -5592,10 +5601,11 @@ run_warp_setup() {
                     menu_masque_refresh_flow
                 else
                     warp_refresh_ips
+                    warp_invalidate_exit_ip_cache
+                    pause
                 fi
-                pause
                 ;;
-            2) menu_warp_switch_lane; pause ;;
+            2) menu_warp_switch_lane; warp_invalidate_exit_ip_cache; pause ;;
             3)
                 if [ "$WARP_MODE" = "masque" ]; then
                     masque_status
@@ -5613,11 +5623,13 @@ run_warp_setup() {
                 else
                     warp_toggle_pause
                 fi
+                warp_invalidate_exit_ip_cache
                 pause
                 ;;
             5) yt_guard_menu ;;
-            6) menu_warp_advanced ;;
+            6) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
         esac
     done
@@ -7062,11 +7074,11 @@ masque_lane_disp() {
 masque_collect_exit_cache() {
     warp_load_mode_env
     _mq_now=$(date +%s)
+    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
     case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
-    if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+    if [ -s "$_mq_disk_cache" ] && [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
         return 0
     fi
-    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
     if [ -s "$_mq_disk_cache" ]; then
         _mq_dc_at=$(sed -n '1p' "$_mq_disk_cache" 2>/dev/null || echo 0)
         _mq_dc_arch=$(sed -n '2p' "$_mq_disk_cache" 2>/dev/null || true)
@@ -7212,33 +7224,33 @@ masque_show_channel_summary() {
 }
 
 masque_wait_tunnel_ready() {
-    _mq_p="$1"
-    _mq_try=0
-    while [ "$_mq_try" -lt 5 ]; do
-        _mq_res=$(masque_probe_port "$_mq_p")
-        _mq_wok="${_mq_res##*|}"
-        _mq_rest="${_mq_res%|*}"
-        _mq_v6="${_mq_rest#*|}"
-        if [ "$_mq_wok" = "on" ] && [ -n "$_mq_v6" ] && [ "$_mq_v6" != "未获取" ]; then
+    _mq_wt_p="$1"
+    _mq_wt_try=0
+    while [ "$_mq_wt_try" -lt 5 ]; do
+        _mq_wt_res=$(masque_probe_port "$_mq_wt_p")
+        _mq_wt_wok="${_mq_wt_res##*|}"
+        _mq_wt_rest="${_mq_wt_res%|*}"
+        _mq_wt_v6="${_mq_wt_rest#*|}"
+        if [ "$_mq_wt_wok" = "on" ] && [ -n "$_mq_wt_v6" ] && [ "$_mq_wt_v6" != "未获取" ]; then
             return 0
         fi
         sleep 2
-        _mq_try=$((_mq_try + 1))
+        _mq_wt_try=$((_mq_wt_try + 1))
     done
     return 1
 }
 
 masque_verify_port_ready() {
-    _mq_p="$1"
-    _mq_try=0
-    while [ "$_mq_try" -lt 4 ]; do
-        _mq_res=$(masque_probe_port "$_mq_p")
-        _mq_wok="${_mq_res##*|}"
-        if [ "$_mq_wok" = "on" ]; then
+    _mq_vp_p="$1"
+    _mq_vp_try=0
+    while [ "$_mq_vp_try" -lt 4 ]; do
+        _mq_vp_res=$(masque_probe_port "$_mq_vp_p")
+        _mq_vp_wok="${_mq_vp_res##*|}"
+        if [ "$_mq_vp_wok" = "on" ]; then
             return 0
         fi
         sleep 2
-        _mq_try=$((_mq_try + 1))
+        _mq_vp_try=$((_mq_vp_try + 1))
     done
     return 1
 }
@@ -7472,26 +7484,26 @@ masque_refresh_one_nolock() {
     [ "$_mq_old_v4" = "未获取" ] && _mq_old_v4=""
     [ "$_mq_old_v6" = "未获取" ] && _mq_old_v6=""
 
-    _mq_try=1
+    _mq_rf_try=1
     _mq_new_v4=""
     _mq_new_v6=""
     _mq_changed=0
     _mq_ready=0
-    while [ "$_mq_try" -le "$_mq_max_tries" ]; do
-        [ "$_mq_try" -le 1 ] || sleep 2
+    while [ "$_mq_rf_try" -le "$_mq_max_tries" ]; do
+        [ "$_mq_rf_try" -le 1 ] || sleep 2
         if [ "$_mq_max_tries" -gt 1 ]; then
-            info "🔄 正在第 ${_mq_try}/${_mq_max_tries} 次重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（不重注册）..."
+            info "🔄 正在第 ${_mq_rf_try}/${_mq_max_tries} 次重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（不重注册）..."
         else
             info "🔄 正在重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（保留原账号）..."
         fi
         if ! masque_restart_one_svc "$_mq_svc"; then
             err "❌ 重启 ${_mq_svc} 失败"
-            _mq_try=$((_mq_try + 1))
+            _mq_rf_try=$((_mq_rf_try + 1))
             continue
         fi
         if ! masque_wait_tunnel_ready "$_mq_port"; then
             warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
-            _mq_try=$((_mq_try + 1))
+            _mq_rf_try=$((_mq_rf_try + 1))
             continue
         fi
         _mq_ready=1
@@ -7509,8 +7521,8 @@ masque_refresh_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重启后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
+                if [ "$_mq_rf_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rf_try}/${_mq_max_tries} 次重启后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
                 fi
                 ;;
             v6)
@@ -7518,8 +7530,8 @@ masque_refresh_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重启后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
+                if [ "$_mq_rf_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rf_try}/${_mq_max_tries} 次重启后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
                 fi
                 ;;
             *)
@@ -7527,7 +7539,7 @@ masque_refresh_one_nolock() {
                 break
                 ;;
         esac
-        _mq_try=$((_mq_try + 1))
+        _mq_rf_try=$((_mq_rf_try + 1))
     done
 
     if [ "$_mq_role" != "backup" ] && [ "$_mq_did_failover" = "1" ] && [ "$_mq_keep_backup" != "1" ] && [ "$_mq_pin_val" != "sbox-warp-2" ]; then
@@ -7636,16 +7648,16 @@ masque_reregister_one_nolock() {
         [ "$_mq_old_v6" = "未获取" ] && _mq_old_v6=""
     fi
 
-    _mq_try=1
+    _mq_rr_try=1
     _mq_new_v4=""
     _mq_new_v6=""
     _mq_ok=0
     _mq_changed=0
-    while [ "$_mq_try" -le "$_mq_max_tries" ]; do
-        [ "$_mq_try" -le 1 ] || sleep 2
-        info "📝 MASQUE ${_mq_lbl} 正在进行第 ${_mq_try}/${_mq_max_tries} 次重注册..."
+    while [ "$_mq_rr_try" -le "$_mq_max_tries" ]; do
+        [ "$_mq_rr_try" -le 1 ] || sleep 2
+        info "📝 MASQUE ${_mq_lbl} 正在进行第 ${_mq_rr_try}/${_mq_max_tries} 次重注册..."
         if ! masque_register_config "$_mq_conf"; then
-            _mq_try=$((_mq_try + 1))
+            _mq_rr_try=$((_mq_rr_try + 1))
             continue
         fi
         if warp_is_paused; then
@@ -7654,13 +7666,13 @@ masque_reregister_one_nolock() {
             break
         fi
         if ! masque_restart_one_svc "$_mq_svc" || ! masque_wait_tunnel_ready "$_mq_port"; then
-            warn "⚠️ ${_mq_lbl} 第 ${_mq_try} 次重注册后隧道未就绪"
+            warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try} 次重注册后隧道未就绪"
             if [ -n "$_mq_bak" ] && [ -s "$_mq_bak" ]; then
                 cp -f "$_mq_bak" "$_mq_conf" && chmod 600 "$_mq_conf" 2>/dev/null || true
                 masque_restart_one_svc "$_mq_svc" >/dev/null 2>&1 || true
                 warn "↩️ 已自动回滚为重注册前账号"
             fi
-            _mq_try=$((_mq_try + 1))
+            _mq_rr_try=$((_mq_rr_try + 1))
             continue
         fi
         _mq_ok=1
@@ -7678,8 +7690,8 @@ masque_reregister_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重注册后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
+                if [ "$_mq_rr_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try}/${_mq_max_tries} 次重注册后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
                 fi
                 ;;
             v6)
@@ -7687,8 +7699,8 @@ masque_reregister_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重注册后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
+                if [ "$_mq_rr_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try}/${_mq_max_tries} 次重注册后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
                 fi
                 ;;
             *)
@@ -7696,7 +7708,7 @@ masque_reregister_one_nolock() {
                 break
                 ;;
         esac
-        _mq_try=$((_mq_try + 1))
+        _mq_rr_try=$((_mq_rr_try + 1))
     done
 
     [ -n "$_mq_bak" ] && rm -f "$_mq_bak"
@@ -8691,7 +8703,7 @@ yt_guard_show_home_summary() {
     _yt_last_log=""
     if [ -f "$WARP_LOG" ]; then
         if [ "$WARP_MODE" = "masque" ]; then
-            _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成' "$WARP_LOG" 2>/dev/null | grep -E 'MASQUE[- ]主路' | tail -n 1 || true)
+            _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成|重启刷新完成|重注册完成' "$WARP_LOG" 2>/dev/null | grep -E 'MASQUE[- ]主路' | tail -n 1 || true)
         else
             _yt_last_log=$(grep -E 'YouTube 403 自愈|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | grep -E 'Kernel-通道1|通道 1 ' | tail -n 1 || true)
         fi
@@ -8855,40 +8867,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBwMEVYeDhQS2h6MG1EMEFT
-TkNwWWFBIDE0CnhlVHh0ckJQZTJBNWhLMWpGaUtlMHVDNTVydEJFemdHOEtoQlpv
-cDJVKzAKLS0tIFNmSGxXV2FWMDVZMDJMWllaNWRzc3IzeWFtZVdTZ082T3ZsMWpn
-WUY4MUUKlENnF1AtylMRom6FOjzSzAuj/kzxXPTBgk8iKFAK+skrz4Yz3+CCQLZl
-ueOUn7ngpg1KTr5Qb0NkoM1GwhzvN0VtilZ+USLYtOjtHuKtUGKhQnqxpnoaOyBa
-d1DM03Mya4eq03ceICo6sMTDQ+KlzVSyO9LP2WSQ0Szy9F3rKTyjaYt++HI3gWX7
-i10lK6sZMi4X1P+q00VyemhytLL3Q0vHgvEF8DJRGBsZFk0aKUWZA0lvgm0wWk3Y
-bppKL0V2YsUCjAAO2FHyVH2TaEm64z5eR3LiQFlA6jJzWk0Q7+D/9+yVRKoH6QMB
-MBwgUjsdJ6UCXgjlcHVVUUuoqpMGqv5/LkncK20EkOzF9ROMMkUvZgWpOaZyHGla
-BIqHLm6AdbRHC81lYb5lJtVXQY4wEtL4NaYsrSz0BKM+0V9LV+4MvC4khrjJKwmO
-vEyaF0UK311jPLFKyB7ZIupF+G/D8EsUeSrJ2YU6UCkoFB6BxDit2X2KX146utHw
-lm0D+TDRrz93a9PSr8w+skrmCiUGkOi4mS7OpovQXYjZU0pCv9+bV4InI+Rt0ACu
-E1Xu1ier8fdWy8LT1rgvt01Udjd3CoKrMCjK0nGnJCUYWwhH1B7c4a1vVfydsvKG
-tMrzSKS+ik3DnGoY2NXFNGPgOCakGn52KfDQXAMhTaFpyzLOU3k57myMEQI2PyyO
-nAh6XxMV7hqW4OwVJMnzkugS3OvITJM38H0+3CtmBIXe1OmgfULxVVjIbFBhqPm/
-kOPt+K6X1bQZJxCiVZTP7awRjy/72x7mzBRP0NtgJeTDWXyHIfQ7Y98zHr7LolaA
-EodIm6I1OLeDB4MBHLFqES+FkJsTJPnfHwIAVNir/4roxDKHtYuVh2ZtvXI0Be2r
-zHxStkQfdkGE5hBnZxffmEZw5yeoMckqoSRBh5oKEmudnYVaBw91w/rCcuinsLpW
-YLrMQ3fDgGerIX9K3vQTlegox1WehiWi775cheK4TkYgnDlEo7VVb0i4W842nGka
-9ksdQkO9xg3gm6DM2bygCrCbxUI+pmtaLrPBboLA16lClZpwbd4UR2HGYbEIsgue
-L5wP6J5vpY2Ir/SgbItWnbUVV51m7kR26RWXc7GpUIIWnAu46u8I9yrVacaI3+xa
-yW3Sd7VwRjvnBXxPc6CSjQZFixm/O7Y/c/XETha7zS2Z4xlbJK70fP4/EhDm7ye9
-aP83GywE5cRh616PoEAokp6RbAYOzU5Cx/ZpngZa0WiBoiY4uSEA9/RjTYCFG6wg
-kuTS8HW7lio64pFKMFW/inoP+vwyIm3MQL+UGNT0nXxHtkS9283eRviItTa1tU75
-FZ2dShEoloZMNyhwcRGU4YM7SXB4rAj5/ZYNzwVMux5yYwyZBLW4B0jxZluprZg4
-ghUvrkD5Fql/6cDt++6ECF3fwbDT+fLccJq1H2WlaD80b77VFUKgDh9RfPBpWmp1
-t6uDD7p75itbCChnKSsDSnMzTnNqImT8JGdsHrz/qQPm50hdxFDIYDo9Tectr6B3
-VsTSXxuN37vJxHjMxAk3QmM5J//ebkaSSsePFi5faz1DRGURJthnhXTejRpdUpLb
-ZmHRZb+16rKLxi2PIOWIiWZhjdDdMgQy3//WSuGoJ5N6U6aGI+SWHbRm5Ze5j0L8
-OtKZXO/w6GMU4miF56Dkz3TcoI33V/x4AyTrEVz83Qxx5WDI6OoELvvJY9IXJaGx
-eLjXPqxH59rIA8qaUFqqPFocbAX5YJPo4iQP4oAX0APrsbY2r+JCbJoDj4V80XC7
-pqRYNagAiAB2GNkQAWvpRu3QqUGYb4G4FVtXJiuUd01Mg10h3mwIkJaaqYumzkTc
-dHYyDujwjYAxXYcIF7ecM8fSb4wfe8cxSjqMcA0e9trtUe/+8thUn8mIrphJQzUU
-OLB847vKbaEY104rdDWQWkk5Mo5j
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCByb0F1NTNGdFdVMFVlKzBp
+aXVwNm5nIDE0ClR3WHM4cUQwdUVaNVgwRW4wUjF5cXhkL0E3bytGVjV5K0ZicWs0
+VXFpMTgKLS0tIFB6Y2E0eFNNOVZXbXpodHZWcVJyNTNhdHlVRzVQOGJMSktiWk9y
+V2J4UjAK8iBgYE9SQ89b/ZqhRc7qrJM1lGoQ35Ju4aAspzSVNba8OW9e43vP6khA
+o4KlVnlrGS9S4U3dEXm9Ox6ngVkm4OGvFc7Mtqc0N2AbHd1cqIXrRvK/zJu3iDId
+3Z458W9mfJY5VlDDX6F9KdILQI781CTkwGD7o/i5htRAYL+re7n+NliTQtCh0aKz
+ImT3AywJ1Dhlq8z6XodNHSXQHvdZ5iP5OAEhJjKe0sAvvnJdU+bjoFw5YX7gS/2Z
+8dedOmpKtqLvK9EvZbmqQ7sBmn3BJDgDT6qobBrMqFfmwDTOkiUnRYO3tU+Iao+1
+1O+e5dQZbEdExEJWPhd8+XJKe0Y63pLn9v90SsEr6fKboboZTBByvs79+edHvaDH
+S32+pFZHYdzhjsdW+rL816zOUoapZCOC40RKE5t9mtld3c7148Jifv6AHnL4xsoX
+WKkvommlM9afJ0kf1x9rfUGfAtEVl1NEZ/1dJjwW5xKUWpsyjz6V5Ye5K1EuGIGM
+ZeHWycA5QAYfVYgINpyPEBD0VMzxgaspVWGkjwz3UXK/qsNqu/c3Hovmy54G1HWY
+7A6CSKv5tb80ruQOtzDZkQJpiU+jxfV3Yc6wBjqIN9iJtjUQMblIx9PjaGpA2n0i
+w1KIcpklI5HI6BEZWEmV/myb+we3QEJuBxFIXxgLYqgMhCBaePlUX/iSKUe0845i
+p9nHAb4uJXgfOmd7QI1xj2rxfhoCj+1RpfrCMNHZx7XpUDxoCPTdgFCYLSwqaXPZ
+TnfSvyW06bAC1Z3vjNbc5a8QAI58zmJXz3ROeY7Bw7NHfV3mMFSzAfbMM5p82fZk
+9OMf7xh5AGRT+aH1gclKO7MXlmTeww0DNj6VBXbb9/K6fJq3mIYwe0lISkOCoRfZ
+RwzmmpB/uc39zhepnEL5w3PmSl3M6yrktG9YTNJhIL4ScTsIi+lTi3V4gldUVea7
+sa2On3ceTlCbAclEYB2NSn67ikzWxW89V5wv/H5NYKC+r6G1Z+Dhyai2DhE7Dgi6
+XyWGM9Ojmt9rso0rcvx1d2dMJdOt8aelpOvYs9C/euEySwXO65RnlvTaF5R3SwGp
+Q+Iz7Dhaa1V6QJoU7aiuQYlHJV8PpD53MChRTDU+rH9VcjkyZNlv7JIb2Kbdv2US
+m+cyOOFG5q5mzFrKZIDxbQLHIYBuweoc/WKCS8fAnO8BMnlWwtvLq0zsO+5CuVIA
+FpPA7AfSNN7kf+R0fUHV+QSQm7gAwUif0BI+QxUZIEMUJK0cAGbgHAYZoFoyNNXM
+xFWY2BpXeD1md0qgBvVB9v4fs5Z10PRochLeGgFD3HFfmbeF/iZi0WXKJ+COiZ7t
+DS8Rq2Sg8OR0H/WHXptXYciGa18iFgsfEQpBvJ9547/kmvbgL0QtKK5CZDMqZslT
+PZK/9IxQhCNMizCc7gekoZigImbYZf4G1IbNQZfMEDwoJU3BEnFZK+kRBgYEoPGz
+apmFyJzbPwIfDXZoWQNc4ZfuUjZTzYBzffrmVTE4ZNzy4SaOINRXVjTKmCWeriR6
+LfprDV+W3jiqVmDaQCiwKyNs6we3HokTe3wh9ZwY5jsjtDy3N4b8ubCSTbIm4nml
+7mKxoNQFkm3qv2ZLMEULLDz7EhkI1dIKYezZLaFSh82m9x2zoTluVxdyfuuy/rdJ
+ITaQPDFvcfeCLu4g56Si8N1VBguf4X/nmfnpCv5rpXojIG91drtuga7EtxS/xUD/
+quLGeOWDWLI7YnF+KFHxvfT2m4JMRRnbQUHT/T5oNcbJ4E7ng+TR7xgzrPNHNrfe
+eKz6Ow++kscDLprqVuH3UfWq0pn6x0kF2OubstN05HSJzpnx8GIqVkH76R4SK1A5
+8XZEAN0NcsvVXMweQYJMYTO5gTjQD/hWk88OvM5hEkKSTGLYb+72EoeoGhwSBE8Y
+c2OtaxIE33CEv6cI0SnHzJh1yjt0
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
@@ -9053,6 +9065,7 @@ menu_node_mgmt() {
             4) menu_delete_node ;;
             5) menu_tls_setup ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9079,6 +9092,7 @@ menu_service_net() {
             6) detect_ip force; warp_invalidate_exit_ip_cache; info "✅ 已刷新主机与 WARP 出口探测缓存"; pause ;;
             7) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE"; pause ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9126,6 +9140,7 @@ menu_system_maint() {
             4) menu_ui_theme ;;
             5) uninstall_all && exit 0; pause ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -9163,6 +9178,7 @@ main_menu() {
             3) menu_service_net ;;
             4) menu_system_maint ;;
             0|q|Q) exit 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
