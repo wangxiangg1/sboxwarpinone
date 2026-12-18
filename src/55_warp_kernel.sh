@@ -1076,8 +1076,8 @@ menu_warp_switch_lane() {
         menu_option 2 "锁定备路 (sbox-warp-2，仅在备路故障时由 watchdog 切回)"
         menu_option 3 "恢复自动（主路优先，取消锁定）"
         menu_option 0 "取消"
-        ask "请选择 [0-3]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-3]: "
+        case "$REPLY" in
             1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
             2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
             3) warp_switch_active_lane auto || true; warp_invalidate_exit_ip_cache; pause ;;
@@ -1094,8 +1094,8 @@ menu_warp_switch_lane() {
     menu_option 3 "锁定通道 3 (sboxwg3 / sbox-warp-3)"
     menu_option 4 "恢复三路自动优选 (sbox-warp-auto)"
     menu_option 0 "取消"
-    ask "请选择 [0-4]: "
-    case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+    ask_menu "请选择 [0-4]: "
+    case "$REPLY" in
         1) warp_switch_active_lane 1 || true; warp_invalidate_exit_ip_cache; pause ;;
         2) warp_switch_active_lane 2 || true; warp_invalidate_exit_ip_cache; pause ;;
         3) warp_switch_active_lane 3 || true; warp_invalidate_exit_ip_cache; pause ;;
@@ -2157,13 +2157,13 @@ menu_warp_advanced() {
                 menu_option 4 "切换 nativetun 备路协议（${_mq_bak_lbl}）"
                 menu_option 5 "${C_R}彻底卸载 MASQUE${C_N}（先安全切回直连再清理）"
                 menu_option 0 "返回"
-                ask "请选择 [0-5]: "
+                ask_menu "请选择 [0-5]: "
             else
                 menu_option 4 "${C_R}彻底卸载 MASQUE${C_N}（先安全切回直连再清理）"
                 menu_option 0 "返回"
-                ask "请选择 [0-4]: "
+                ask_menu "请选择 [0-4]: "
             fi
-            _wa_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+            _wa_sel="$REPLY"
             case "$_wa_sel" in
                 1)
                     if ! masque_choose_arch_menu; then
@@ -2203,7 +2203,6 @@ menu_warp_advanced() {
                     fi
                     ;;
                 0|q|Q) return 0 ;;
-                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         else
@@ -2214,8 +2213,8 @@ menu_warp_advanced() {
             menu_option 4 "切换为「WARP MASQUE (usque)」模式（UDP 被封推荐）"
             menu_option 5 "${C_R}停用并移除 WARP 接口${C_N}（恢复原出站）"
             menu_option 0 "返回"
-            ask "请选择 [0-5]: "
-            _wa_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+            ask_menu "请选择 [0-5]: "
+            _wa_sel="$REPLY"
             case "$_wa_sel" in
                 1) run_warp_install_flow; pause ;;
                 2) warp_repair_once; pause ;;
@@ -2239,7 +2238,6 @@ menu_warp_advanced() {
                     pause
                     ;;
                 0|q|Q) return 0 ;;
-                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         fi
@@ -2276,8 +2274,8 @@ run_warp_setup() {
         menu_option 5 "YouTube 403 自动守护${_yt_badge}"
         menu_option 6 "高级设置" "换模式 / 架构 / 保活 / 重注册 / 卸载"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-6]: "
-        _warp_choice=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        ask_menu "请选择 [0-6]: "
+        _warp_choice="$REPLY"
         case "$_warp_choice" in
             1)
                 if [ "$WARP_MODE" = "masque" ]; then
@@ -2312,7 +2310,6 @@ run_warp_setup() {
             5) yt_guard_menu ;;
             6) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
         esac
     done

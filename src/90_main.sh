@@ -149,15 +149,14 @@ menu_node_mgmt() {
         menu_option 4 "删除节点"
         menu_option 5 "配置 WS 的 Cloudflare Origin TLS"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-5]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-5]: "
+        case "$REPLY" in
             1) show_links_menu; pause ;;
             2) menu_add_node ;;
             3) menu_modify_node ;;
             4) menu_delete_node ;;
             5) menu_tls_setup ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -174,8 +173,8 @@ menu_service_net() {
         menu_option 6 "重新探测主机 IP（并刷新缓存）"
         menu_option 7 "清空日志文件（仅 OpenRC / 无 init）"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-7]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-7]: "
+        case "$REPLY" in
             1) restart_and_check; pause ;;
             2) svc stop >/dev/null 2>&1; sleep 1; core_pid >/dev/null && err "❌ 停止失败" || info "✅ 已停止"; pause ;;
             3) show_log 50; pause ;;
@@ -184,7 +183,6 @@ menu_service_net() {
             6) detect_ip force; warp_invalidate_exit_ip_cache; info "✅ 已刷新主机与 WARP 出口探测缓存"; pause ;;
             7) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE"; pause ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -198,8 +196,8 @@ menu_ui_theme() {
         menu_option 3 "16 标准色" "兼容老旧终端的标准 ANSI 高亮配色"
         menu_option 4 "无色模式" "关闭全部 ANSI 颜色"
         menu_option 0 "返回"
-        ask "请选择 [0-4]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-4]: "
+        case "$REPLY" in
             1) UI_COLOR_MODE="auto" ;;
             2) UI_COLOR_MODE="256" ;;
             3) UI_COLOR_MODE="16" ;;
@@ -224,15 +222,14 @@ menu_system_maint() {
         menu_option 4 "界面配色" "自动 / 256黑绿 / 16色 / 无色（当前: ${UI_COLOR_MODE:-auto}）"
         menu_option 5 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-5]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请选择 [0-5]: "
+        case "$REPLY" in
             1) update_self; pause ;;
             2) update_core; pause ;;
             3) repair_autostart; pause ;;
             4) menu_ui_theme ;;
             5) uninstall_all && exit 0; pause ;;
             0|q|Q) return 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -263,14 +260,13 @@ main_menu() {
         menu_option 4 "更新与维护" "更新脚本 / 更新核心 / 体检 / 配色 / 卸载"
         menu_option 0 "退出"
         line
-        ask "请输入数字 [0-4]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+        ask_menu "请输入数字 [0-4]: "
+        case "$REPLY" in
             1) menu_node_mgmt ;;
             2) run_warp_setup; warp_invalidate_exit_ip_cache ;;
             3) menu_service_net ;;
             4) menu_system_maint ;;
             0|q|Q) exit 0 ;;
-            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done

@@ -72,6 +72,15 @@ ask() {
     REPLY=$(printf '%s' "$REPLY" | tr -d '\r')
 }
 
+ask_menu() {
+    printf "%b›%b %b%s%b" "$C_G" "$C_N" "$C_W" "$1" "$C_N"
+    while true; do
+        read -r REPLY || exit 0
+        REPLY=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        [ -n "$REPLY" ] && return 0
+    done
+}
+
 render_mem_bar() {
     _rm_stats=$(awk '
         /^MemTotal:/ { tot = $2 }

@@ -913,8 +913,8 @@ yt_guard_menu() {
         menu_option 4 "重置熔断冷却状态"
         menu_option 5 "关闭自动守护并清理定时任务"
         menu_option 0 "返回"
-        ask "请选择 [0-5]: "
-        _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
+        ask_menu "请选择 [0-5]: "
+        _yt_sel="$REPLY"
         case "$_yt_sel" in
             1)
                 ask "请输入巡检周期（分钟，支持 5/6/10/12/15/20/30/60/120..1440）[默认 10]: "

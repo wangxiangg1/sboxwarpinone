@@ -23,7 +23,7 @@ menu_strategy() {
     menu_option 4 "仅 IPv6 · UseIPv6"
     menu_option 5 "仅 IPv4 · UseIPv4"
     menu_option 0 "返回"
-    ask "请选择 [0-5]: "
+    ask_menu "请选择 [0-5]: "
     case "$REPLY" in
         1) _new="AsIs" ;;
         2) _new="UseIPv6v4" ;;
