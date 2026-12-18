@@ -804,7 +804,7 @@ yt_guard_show_home_summary() {
     _yt_last_log=""
     if [ -f "$WARP_LOG" ]; then
         if [ "$WARP_MODE" = "masque" ]; then
-            _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成' "$WARP_LOG" 2>/dev/null | grep -E 'MASQUE[- ]主路' | tail -n 1 || true)
+            _yt_last_log=$(grep -E 'YouTube 403 自愈|重启换 IP 完成|重启刷新完成|重注册完成' "$WARP_LOG" 2>/dev/null | grep -E 'MASQUE[- ]主路' | tail -n 1 || true)
         else
             _yt_last_log=$(grep -E 'YouTube 403 自愈|刷新 IP 成功|刷新成功' "$WARP_LOG" 2>/dev/null | grep -E 'Kernel-通道1|通道 1 ' | tail -n 1 || true)
         fi

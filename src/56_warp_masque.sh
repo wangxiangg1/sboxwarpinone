@@ -1358,11 +1358,11 @@ masque_lane_disp() {
 masque_collect_exit_cache() {
     warp_load_mode_env
     _mq_now=$(date +%s)
+    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
     case "$MASQUE_EXIT_CACHE_AT" in ''|*[!0-9]*) MASQUE_EXIT_CACHE_AT=0 ;; esac
-    if [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
+    if [ -s "$_mq_disk_cache" ] && [ "$MASQUE_EXIT_CACHE_AT" -ne 0 ] && [ $((_mq_now - MASQUE_EXIT_CACHE_AT)) -lt 120 ] && [ -n "$MASQUE_EXIT_CACHE_MAIN" ]; then
         return 0
     fi
-    _mq_disk_cache="/tmp/.sbox_masque_exit_cache"
     if [ -s "$_mq_disk_cache" ]; then
         _mq_dc_at=$(sed -n '1p' "$_mq_disk_cache" 2>/dev/null || echo 0)
         _mq_dc_arch=$(sed -n '2p' "$_mq_disk_cache" 2>/dev/null || true)
@@ -1508,33 +1508,33 @@ masque_show_channel_summary() {
 }
 
 masque_wait_tunnel_ready() {
-    _mq_p="$1"
-    _mq_try=0
-    while [ "$_mq_try" -lt 5 ]; do
-        _mq_res=$(masque_probe_port "$_mq_p")
-        _mq_wok="${_mq_res##*|}"
-        _mq_rest="${_mq_res%|*}"
-        _mq_v6="${_mq_rest#*|}"
-        if [ "$_mq_wok" = "on" ] && [ -n "$_mq_v6" ] && [ "$_mq_v6" != "未获取" ]; then
+    _mq_wt_p="$1"
+    _mq_wt_try=0
+    while [ "$_mq_wt_try" -lt 5 ]; do
+        _mq_wt_res=$(masque_probe_port "$_mq_wt_p")
+        _mq_wt_wok="${_mq_wt_res##*|}"
+        _mq_wt_rest="${_mq_wt_res%|*}"
+        _mq_wt_v6="${_mq_wt_rest#*|}"
+        if [ "$_mq_wt_wok" = "on" ] && [ -n "$_mq_wt_v6" ] && [ "$_mq_wt_v6" != "未获取" ]; then
             return 0
         fi
         sleep 2
-        _mq_try=$((_mq_try + 1))
+        _mq_wt_try=$((_mq_wt_try + 1))
     done
     return 1
 }
 
 masque_verify_port_ready() {
-    _mq_p="$1"
-    _mq_try=0
-    while [ "$_mq_try" -lt 4 ]; do
-        _mq_res=$(masque_probe_port "$_mq_p")
-        _mq_wok="${_mq_res##*|}"
-        if [ "$_mq_wok" = "on" ]; then
+    _mq_vp_p="$1"
+    _mq_vp_try=0
+    while [ "$_mq_vp_try" -lt 4 ]; do
+        _mq_vp_res=$(masque_probe_port "$_mq_vp_p")
+        _mq_vp_wok="${_mq_vp_res##*|}"
+        if [ "$_mq_vp_wok" = "on" ]; then
             return 0
         fi
         sleep 2
-        _mq_try=$((_mq_try + 1))
+        _mq_vp_try=$((_mq_vp_try + 1))
     done
     return 1
 }
@@ -1768,26 +1768,26 @@ masque_refresh_one_nolock() {
     [ "$_mq_old_v4" = "未获取" ] && _mq_old_v4=""
     [ "$_mq_old_v6" = "未获取" ] && _mq_old_v6=""
 
-    _mq_try=1
+    _mq_rf_try=1
     _mq_new_v4=""
     _mq_new_v6=""
     _mq_changed=0
     _mq_ready=0
-    while [ "$_mq_try" -le "$_mq_max_tries" ]; do
-        [ "$_mq_try" -le 1 ] || sleep 2
+    while [ "$_mq_rf_try" -le "$_mq_max_tries" ]; do
+        [ "$_mq_rf_try" -le 1 ] || sleep 2
         if [ "$_mq_max_tries" -gt 1 ]; then
-            info "🔄 正在第 ${_mq_try}/${_mq_max_tries} 次重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（不重注册）..."
+            info "🔄 正在第 ${_mq_rf_try}/${_mq_max_tries} 次重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（不重注册）..."
         else
             info "🔄 正在重启 MASQUE ${_mq_lbl} 服务以更换出口 IP（保留原账号）..."
         fi
         if ! masque_restart_one_svc "$_mq_svc"; then
             err "❌ 重启 ${_mq_svc} 失败"
-            _mq_try=$((_mq_try + 1))
+            _mq_rf_try=$((_mq_rf_try + 1))
             continue
         fi
         if ! masque_wait_tunnel_ready "$_mq_port"; then
             warn "⚠️ MASQUE ${_mq_lbl} 隧道就绪探测超时，请检查服务状态"
-            _mq_try=$((_mq_try + 1))
+            _mq_rf_try=$((_mq_rf_try + 1))
             continue
         fi
         _mq_ready=1
@@ -1805,8 +1805,8 @@ masque_refresh_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重启后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
+                if [ "$_mq_rf_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rf_try}/${_mq_max_tries} 次重启后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
                 fi
                 ;;
             v6)
@@ -1814,8 +1814,8 @@ masque_refresh_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重启后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
+                if [ "$_mq_rf_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rf_try}/${_mq_max_tries} 次重启后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
                 fi
                 ;;
             *)
@@ -1823,7 +1823,7 @@ masque_refresh_one_nolock() {
                 break
                 ;;
         esac
-        _mq_try=$((_mq_try + 1))
+        _mq_rf_try=$((_mq_rf_try + 1))
     done
 
     if [ "$_mq_role" != "backup" ] && [ "$_mq_did_failover" = "1" ] && [ "$_mq_keep_backup" != "1" ] && [ "$_mq_pin_val" != "sbox-warp-2" ]; then
@@ -1932,16 +1932,16 @@ masque_reregister_one_nolock() {
         [ "$_mq_old_v6" = "未获取" ] && _mq_old_v6=""
     fi
 
-    _mq_try=1
+    _mq_rr_try=1
     _mq_new_v4=""
     _mq_new_v6=""
     _mq_ok=0
     _mq_changed=0
-    while [ "$_mq_try" -le "$_mq_max_tries" ]; do
-        [ "$_mq_try" -le 1 ] || sleep 2
-        info "📝 MASQUE ${_mq_lbl} 正在进行第 ${_mq_try}/${_mq_max_tries} 次重注册..."
+    while [ "$_mq_rr_try" -le "$_mq_max_tries" ]; do
+        [ "$_mq_rr_try" -le 1 ] || sleep 2
+        info "📝 MASQUE ${_mq_lbl} 正在进行第 ${_mq_rr_try}/${_mq_max_tries} 次重注册..."
         if ! masque_register_config "$_mq_conf"; then
-            _mq_try=$((_mq_try + 1))
+            _mq_rr_try=$((_mq_rr_try + 1))
             continue
         fi
         if warp_is_paused; then
@@ -1950,13 +1950,13 @@ masque_reregister_one_nolock() {
             break
         fi
         if ! masque_restart_one_svc "$_mq_svc" || ! masque_wait_tunnel_ready "$_mq_port"; then
-            warn "⚠️ ${_mq_lbl} 第 ${_mq_try} 次重注册后隧道未就绪"
+            warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try} 次重注册后隧道未就绪"
             if [ -n "$_mq_bak" ] && [ -s "$_mq_bak" ]; then
                 cp -f "$_mq_bak" "$_mq_conf" && chmod 600 "$_mq_conf" 2>/dev/null || true
                 masque_restart_one_svc "$_mq_svc" >/dev/null 2>&1 || true
                 warn "↩️ 已自动回滚为重注册前账号"
             fi
-            _mq_try=$((_mq_try + 1))
+            _mq_rr_try=$((_mq_rr_try + 1))
             continue
         fi
         _mq_ok=1
@@ -1974,8 +1974,8 @@ masque_reregister_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重注册后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
+                if [ "$_mq_rr_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try}/${_mq_max_tries} 次重注册后 IPv4 仍为 ${_mq_new_v4:-未知}，继续重试..."
                 fi
                 ;;
             v6)
@@ -1983,8 +1983,8 @@ masque_reregister_one_nolock() {
                     _mq_changed=1
                     break
                 fi
-                if [ "$_mq_try" -lt "$_mq_max_tries" ]; then
-                    warn "⚠️ ${_mq_lbl} 第 ${_mq_try}/${_mq_max_tries} 次重注册后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
+                if [ "$_mq_rr_try" -lt "$_mq_max_tries" ]; then
+                    warn "⚠️ ${_mq_lbl} 第 ${_mq_rr_try}/${_mq_max_tries} 次重注册后 IPv6 仍为 ${_mq_new_v6:-未知}，继续重试..."
                 fi
                 ;;
             *)
@@ -1992,7 +1992,7 @@ masque_reregister_one_nolock() {
                 break
                 ;;
         esac
-        _mq_try=$((_mq_try + 1))
+        _mq_rr_try=$((_mq_rr_try + 1))
     done
 
     [ -n "$_mq_bak" ] && rm -f "$_mq_bak"

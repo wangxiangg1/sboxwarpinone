@@ -2098,15 +2098,21 @@ menu_masque_refresh_flow() {
         1)
             ask "最大重试次数 [默认 3，上限 10]: "
             _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
-            masque_refresh_ips "$_mq_tgt" "v4" "$_mq_n"
+            masque_refresh_ips "$_mq_tgt" "v4" "$_mq_n" || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         2)
-            masque_refresh_ips "$_mq_tgt" "any" 1
+            masque_refresh_ips "$_mq_tgt" "any" 1 || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         3)
             ask "重注册最大尝试次数 [默认 3，上限 10]: "
             _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
-            masque_reregister "$_mq_tgt" "$_mq_n" "v4"
+            masque_reregister "$_mq_tgt" "$_mq_n" "v4" || true
+            warp_invalidate_exit_ip_cache
+            pause
             ;;
         *) return 0 ;;
     esac
@@ -2133,6 +2139,7 @@ menu_masque_reregister_flow() {
         _mq_n=$(printf '%s' "${REPLY:-3}" | tr -d ' \t\r')
     fi
     masque_reregister "$_mq_tgt" "$_mq_n" "$_mq_m"
+    warp_invalidate_exit_ip_cache
 }
 
 menu_warp_advanced() {
@@ -2195,6 +2202,7 @@ menu_warp_advanced() {
                     fi
                     ;;
                 0|q|Q) return 0 ;;
+                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         else
@@ -2230,6 +2238,7 @@ menu_warp_advanced() {
                     pause
                     ;;
                 0|q|Q) return 0 ;;
+                "") continue ;;
                 *) warn "无效输入: $_wa_sel" ;;
             esac
         fi
@@ -2274,10 +2283,11 @@ run_warp_setup() {
                     menu_masque_refresh_flow
                 else
                     warp_refresh_ips
+                    warp_invalidate_exit_ip_cache
+                    pause
                 fi
-                pause
                 ;;
-            2) menu_warp_switch_lane; pause ;;
+            2) menu_warp_switch_lane; warp_invalidate_exit_ip_cache; pause ;;
             3)
                 if [ "$WARP_MODE" = "masque" ]; then
                     masque_status
@@ -2295,11 +2305,13 @@ run_warp_setup() {
                 else
                     warp_toggle_pause
                 fi
+                warp_invalidate_exit_ip_cache
                 pause
                 ;;
             5) yt_guard_menu ;;
-            6) menu_warp_advanced ;;
+            6) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
         esac
     done

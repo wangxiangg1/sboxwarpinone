@@ -157,6 +157,7 @@ menu_node_mgmt() {
             4) menu_delete_node ;;
             5) menu_tls_setup ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -183,6 +184,7 @@ menu_service_net() {
             6) detect_ip force; warp_invalidate_exit_ip_cache; info "✅ 已刷新主机与 WARP 出口探测缓存"; pause ;;
             7) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE"; pause ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -230,6 +232,7 @@ menu_system_maint() {
             4) menu_ui_theme ;;
             5) uninstall_all && exit 0; pause ;;
             0|q|Q) return 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
@@ -267,6 +270,7 @@ main_menu() {
             3) menu_service_net ;;
             4) menu_system_maint ;;
             0|q|Q) exit 0 ;;
+            "") continue ;;
             *) warn "无效输入" ;;
         esac
     done
