@@ -1,26 +1,6 @@
 # ------------------------------------------------------------------------------
-# sing-box 服务控制、更新/自启/卸载、主菜单与入口路由
+# sing-box 更新/自启/卸载、主菜单与入口路由
 # ------------------------------------------------------------------------------
-menu_service() {
-    menu_title "sing-box 服务"
-    menu_option 1 "重启服务"
-    menu_option 2 "停止服务"
-    menu_option 3 "启动服务"
-    menu_option 4 "查看最近 50 行日志"
-    menu_option 5 "清空日志文件（仅 OpenRC / 无 init）"
-    menu_option 0 "返回"
-    ask "请选择 [0-5]: "
-    case "$REPLY" in
-        1) restart_and_check ;;
-        2) svc stop >/dev/null 2>&1; sleep 1; core_pid >/dev/null && err "❌ 停止失败" || info "✅ 已停止" ;;
-        3) restart_and_check ;;
-        4) show_log 50 ;;
-        5) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE" ;;
-        *) return 0 ;;
-    esac
-    pause
-}
-
 update_core() {
     OLDV=$(core_version)
     info "当前核心版本: $OLDV，正在检查最新版..."
@@ -162,54 +142,46 @@ show_header() {
 
 menu_node_mgmt() {
     while true; do
-        menu_title "节点管理"
-        menu_option 1 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
-        menu_option 2 "修改节点参数"
-        menu_option 3 "删除节点"
-        menu_option 4 "配置 WS 的 Cloudflare Origin TLS"
+        menu_title "节点与链接"
+        menu_option 1 "导出全部节点链接"
+        menu_option 2 "新增节点  ·  Hysteria2 / VLESS+WS / VLESS+Reality"
+        menu_option 3 "修改节点参数"
+        menu_option 4 "删除节点"
+        menu_option 5 "配置 WS 的 Cloudflare Origin TLS"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-4]: "
+        ask "请选择 [0-5]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-            1) menu_add_node; return 0 ;;
-            2) menu_modify_node; return 0 ;;
-            3) menu_delete_node; return 0 ;;
-            4) menu_tls_setup; return 0 ;;
+            1) show_links_menu; pause ;;
+            2) menu_add_node ;;
+            3) menu_modify_node ;;
+            4) menu_delete_node ;;
+            5) menu_tls_setup ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
     done
 }
 
-menu_service_core() {
+menu_service_net() {
     while true; do
-        menu_title "服务与核心"
-        menu_option 1 "sing-box 服务控制与日志"
-        menu_option 2 "切换 DNS 解析策略"
-        menu_option 3 "更新 sing-box 核心"
-        menu_option 4 "检查与修复开机自启及模板体检"
+        menu_title "服务与网络"
+        menu_option 1 "启动 / 重启 sing-box"
+        menu_option 2 "停止 sing-box"
+        menu_option 3 "查看 sing-box 日志（末 50 行）"
+        menu_option 4 "切换 DNS 解析策略"
+        menu_option 5 "Cloudflare 测速"
+        menu_option 6 "重新探测主机 IP（并刷新缓存）"
+        menu_option 7 "清空日志文件（仅 OpenRC / 无 init）"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-4]: "
+        ask "请选择 [0-7]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-            1) menu_service; return 0 ;;
-            2) menu_strategy; return 0 ;;
-            3) update_core; pause; return 0 ;;
-            4) repair_autostart; pause; return 0 ;;
-            0|q|Q) return 0 ;;
-            *) warn "无效输入" ;;
-        esac
-    done
-}
-
-menu_network_tools() {
-    while true; do
-        menu_title "网络工具"
-        menu_option 1 "Cloudflare 测速"
-        menu_option 2 "重新探测主机 IP"
-        menu_option 0 "返回主菜单"
-        ask "请选择 [0-2]: "
-        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-            1) cf_speedtest; pause; return 0 ;;
-            2) detect_ip force; warp_invalidate_exit_ip_cache; return 0 ;;
+            1) restart_and_check; pause ;;
+            2) svc stop >/dev/null 2>&1; sleep 1; core_pid >/dev/null && err "❌ 停止失败" || info "✅ 已停止"; pause ;;
+            3) show_log 50; pause ;;
+            4) menu_strategy ;;
+            5) cf_speedtest; pause ;;
+            6) detect_ip force; warp_invalidate_exit_ip_cache; info "✅ 已刷新主机与 WARP 出口探测缓存"; pause ;;
+            7) : > "$LOG_FILE" 2>/dev/null; info "✅ 已清空 $LOG_FILE"; pause ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -243,16 +215,20 @@ menu_ui_theme() {
 
 menu_system_maint() {
     while true; do
-        menu_title "系统维护"
-        menu_option 1 "更新脚本" "拉取最新版 sbox 管理脚本"
-        menu_option 2 "界面配色" "切换自动 / 256黑绿 / 16色（当前: ${UI_COLOR_MODE:-auto}）"
-        menu_option 3 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
+        menu_title "更新与维护"
+        menu_option 1 "更新 sbox 管理脚本" "拉取最新版并自动检查服务模板"
+        menu_option 2 "更新 sing-box 核心" "检查并升级官方核心二进制"
+        menu_option 3 "开机自启与模板体检" "修复服务模板与自启项"
+        menu_option 4 "界面配色" "自动 / 256黑绿 / 16色 / 无色（当前: ${UI_COLOR_MODE:-auto}）"
+        menu_option 5 "${C_R}卸载核心${C_N}" "停止并移除 sing-box 与管理脚本"
         menu_option 0 "返回主菜单"
-        ask "请选择 [0-3]: "
+        ask "请选择 [0-5]: "
         case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
-            1) update_self; pause; return 0 ;;
-            2) menu_ui_theme; return 0 ;;
-            3) uninstall_all && exit 0; pause; return 0 ;;
+            1) update_self; pause ;;
+            2) update_core; pause ;;
+            3) repair_autostart; pause ;;
+            4) menu_ui_theme ;;
+            5) uninstall_all && exit 0; pause ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -278,22 +254,18 @@ main_menu() {
     while true; do
         show_header
         menu_title "主菜单"
-        menu_option 1 "导出链接" "查看与导出全部节点链接"
-        menu_option 2 "节点管理" "新增 / 修改 / 删除 / Origin TLS"
-        menu_option 3 "WARP出口" "WireGuard / MASQUE 双模管理"
-        menu_option 4 "服务核心" "启停日志 / DNS / 更新 / 自启"
-        menu_option 5 "网络工具" "Cloudflare 测速 / 重探主机 IP"
-        menu_option 6 "系统维护" "更新 sbox 脚本 / 卸载 sing-box"
+        menu_option 1 "节点与链接" "导出链接 / 新增 / 修改 / 删除 / Origin TLS"
+        menu_option 2 "WARP 出口" "换 IP / 切出口 / 详情 / 暂停 / YT 守护"
+        menu_option 3 "服务与网络" "启停日志 / DNS 策略 / 测速 / 重探 IP"
+        menu_option 4 "更新与维护" "更新脚本 / 更新核心 / 体检 / 配色 / 卸载"
         menu_option 0 "退出"
         line
-        ask "请输入数字 [0-6]: "
-        case "$REPLY" in
-            1) show_links_menu; pause ;;
-            2) menu_node_mgmt ;;
-            3) run_warp_setup; warp_invalidate_exit_ip_cache ;;
-            4) menu_service_core ;;
-            5) menu_network_tools ;;
-            6) menu_system_maint ;;
+        ask "请输入数字 [0-4]: "
+        case "$(printf '%s' "$REPLY" | tr -d ' \t\r')" in
+            1) menu_node_mgmt ;;
+            2) run_warp_setup; warp_invalidate_exit_ip_cache ;;
+            3) menu_service_net ;;
+            4) menu_system_maint ;;
             0|q|Q) exit 0 ;;
             *) warn "无效输入" ;;
         esac
@@ -358,7 +330,7 @@ do_install() {
                 1) add_hy2_node_flow 1 || exit 1 ;;
                 2) add_ws_node_flow 1 || exit 1 ;;
                 3) add_reality_node_flow 1 || exit 1 ;;
-                *) info "ℹ️ 已跳过节点创建，稍后可在菜单 [2] 节点管理 中新增节点。" ;;
+                *) info "ℹ️ 已跳过节点创建，稍后可在菜单 [1] 节点与链接 中新增节点。" ;;
             esac
         else
             add_hy2_node_flow 0 "443" "" "deb.debian.org" "" || exit 1

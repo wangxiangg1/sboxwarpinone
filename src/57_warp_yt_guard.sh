@@ -906,13 +906,11 @@ yt_guard_menu() {
         menu_title "YouTube IPv6 403 自动守护 [$(yt_guard_badge)]"
         menu_option 1 "开启 / 更新巡检周期（默认每 10 分钟，零常驻）"
         menu_option 2 "立即执行一次手动巡检（忽略冷却期）"
-        menu_option 3 "查看守护状态与各通道冷却详情"
-        menu_option 4 "查看 14 天巡检与自愈历史记录（备查）"
-        menu_option 5 "查看近期 WARP / 自愈日志"
-        menu_option 6 "重置熔断冷却状态"
-        menu_option 7 "关闭自动守护并清理定时任务"
+        menu_option 3 "查看状态、14 天历史与近期日志"
+        menu_option 4 "重置熔断冷却状态"
+        menu_option 5 "关闭自动守护并清理定时任务"
         menu_option 0 "返回"
-        ask "请选择 [0-7]: "
+        ask "请选择 [0-5]: "
         _yt_sel=$(printf '%s' "$REPLY" | tr -d ' \t\r')
         case "$_yt_sel" in
             1)
@@ -926,11 +924,17 @@ yt_guard_menu() {
                 yt_guard_run --manual
                 pause
                 ;;
-            3) yt_guard_status; pause ;;
-            4) yt_guard_history_show; pause ;;
-            5) tail -n 50 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 日志"; pause ;;
-            6) yt_guard_reset; pause ;;
-            7) yt_guard_disable; pause ;;
+            3)
+                yt_guard_status
+                echo ""
+                yt_guard_history_show
+                echo ""
+                menu_section "近期 WARP 日志（末 30 行）"
+                tail -n 30 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 日志"
+                pause
+                ;;
+            4) yt_guard_reset; pause ;;
+            5) yt_guard_disable; pause ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入: $_yt_sel"; pause ;;
         esac
