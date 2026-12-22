@@ -134,6 +134,7 @@ show_header() {
         "$C_D" "$C_N" "$C_W" "${IPV4:-无}" "$C_N" "$C_L" "$C_N" "$C_D" "$C_N" "$C_W" "${IPV6:-无}" "$C_N"
     menu_section "WARP 出口"
     warp_show_channel_summary
+    command -v warp_show_yt_stack_summary >/dev/null 2>&1 && warp_show_yt_stack_summary
     command -v yt_guard_show_home_summary >/dev/null 2>&1 && yt_guard_show_home_summary
     menu_section "当前节点"
     list_nodes_brief || true
@@ -255,7 +256,7 @@ main_menu() {
         show_header
         menu_title "主菜单"
         menu_option 1 "节点与链接" "导出链接 / 新增 / 修改 / 删除 / Origin TLS"
-        menu_option 2 "WARP 出口" "换 IP / 切出口 / 详情 / 暂停 / YT 守护"
+        menu_option 2 "WARP 出口" "换 IP / 切出口 / 详情 / 暂停 / YT 守护与 V4/V6"
         menu_option 3 "服务与网络" "启停日志 / DNS 策略 / 测速 / 重探 IP"
         menu_option 4 "更新与维护" "更新脚本 / 更新核心 / 体检 / 配色 / 卸载"
         menu_option 0 "退出"

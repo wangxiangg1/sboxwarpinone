@@ -58,19 +58,31 @@ sbox_google_doh_server() {
     printf '8.8.8.8\n'
 }
 
-# 统一幂等对账 WARP/MASQUE 相关的 dns-warp 与 route.rules 托管规则（SSOT，兼容 python3 与 jq 双引擎）
-# 用法: json_reconcile_warp_rules <in_file> <out_file> [masque_arch] [doh_server]
+# 统一幂等对账 WARP/MASQUE 相关的 dns-warp、YouTube 出口栈与 route.rules 托管规则（SSOT，兼容 python3 与 jq 双引擎）
+# 用法: json_reconcile_warp_rules <in_file> <out_file> [masque_arch] [doh_server] [yt_stack]
 json_reconcile_warp_rules() {
     _rec_in="$1"
     _rec_out="$2"
     _rec_arch="${3:-}"
     _rec_doh="${4:-}"
+    _rec_yt="${5:-}"
     if [ -z "$_rec_arch" ] && command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env
         [ "$WARP_MODE" = "masque" ] && _rec_arch="$MASQUE_ARCH"
     fi
+    if [ -z "$_rec_yt" ]; then
+        if command -v warp_get_yt_stack >/dev/null 2>&1; then
+            _rec_yt=$(warp_get_yt_stack)
+        elif [ -f "${CONF_DIR}/warp/yt-stack" ]; then
+            _rec_yt=$(tr -d ' \t\r\n' < "${CONF_DIR}/warp/yt-stack" 2>/dev/null || true)
+        fi
+    fi
+    case "$_rec_yt" in
+        v4|v6) ;;
+        *) _rec_yt="auto" ;;
+    esac
     [ -n "$_rec_doh" ] || _rec_doh=$(sbox_google_doh_server)
-    json_exec reconcile_warp "$_rec_in" "$_rec_out" "$_rec_doh" "$_rec_arch"
+    json_exec reconcile_warp "$_rec_in" "$_rec_out" "$_rec_doh" "$_rec_arch" "$_rec_yt"
 }
 
 # 生成全新 sing-box 1.12+/1.14+ 无警告基础配置
@@ -245,16 +257,34 @@ def row(idx, ib):
     fields = [str(idx), tag, proto, port, net, sec, wspath, cred, flow, sni, priv, sid, clients, obfs_pw]
     return "|".join(x.replace("|", "") for x in fields)
 
-def reconcile_warp_cfg(cfg, doh_server, masque_arch):
+YT_STACK_DOMAINS = [
+    "youtube.com",
+    "googlevideo.com",
+    "ytimg.com",
+    "ggpht.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "youtubei.googleapis.com",
+]
+YT_STACK_DOMAIN_SET = set(YT_STACK_DOMAINS)
+WARP_MANAGED_FINALS = ("sbox-warp-auto", "sbox-warp-1", "sbox-warp-2", "sbox-warp-3")
+
+def reconcile_warp_cfg(cfg, doh_server, masque_arch, yt_stack="auto"):
     dns = cfg.setdefault("dns", {})
     route = cfg.setdefault("route", {})
     outbounds = cfg.get("outbounds") or []
 
-    # 1. 成对清理所有 sbox 托管项（dns-warp / 托管 resolve / 托管 quic / 托管 udp），保留用户自定义规则
+    # 1. 成对清理所有 sbox 托管项（dns-warp / 托管 resolve / 托管 quic / 托管 udp / 托管 YouTube 出口栈），保留用户自定义规则
     servers = [s for s in (dns.get("servers") or []) if s.get("tag") != "dns-warp"]
     rules = []
     for r in (route.get("rules") or []):
         rk = set(r.keys())
+        ds = r.get("domain_suffix") or []
+        is_yt_ds = isinstance(ds, list) and len(ds) > 0 and set(ds) == YT_STACK_DOMAIN_SET
+        if is_yt_ds and r.get("action") == "resolve" and r.get("strategy") in ("ipv4_only", "ipv6_only"):
+            continue
+        if is_yt_ds and r.get("action") == "route" and rk.issubset({"domain_suffix", "action", "outbound"}):
+            continue
         if r.get("action") == "resolve" and (
             r.get("server") == "dns-warp"
             or (not r.get("server") and rk.issubset({"action", "strategy"}))
@@ -269,9 +299,11 @@ def reconcile_warp_cfg(cfg, doh_server, masque_arch):
         rules.append(r)
 
     final_tag = route.get("final", "")
+    is_warp_final = final_tag in WARP_MANAGED_FINALS
+    yt_mode = yt_stack if yt_stack in ("v4", "v6") else "auto"
     ob1 = next((ob for ob in outbounds if ob.get("tag") == "sbox-warp-1"), {})
-    is_socks_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and ob1.get("type") == "socks"
-    is_tun_masque = final_tag in ("sbox-warp-auto", "sbox-warp-1") and (
+    is_socks_masque = is_warp_final and ob1.get("type") == "socks"
+    is_tun_masque = is_warp_final and (
         ob1.get("type") == "direct" and str(ob1.get("bind_interface") or "").startswith("sboxmq")
     )
     is_masque = is_socks_masque or is_tun_masque
@@ -282,8 +314,10 @@ def reconcile_warp_cfg(cfg, doh_server, masque_arch):
     arch = masque_arch or ("dual" if (is_socks_masque and has_backup) else "")
     sbs = dns.get("strategy") or (route.get("default_domain_resolver") or {}).get("strategy", "")
 
+    managed_rules = []
+    need_dns_warp = False
+
     if is_masque:
-        managed_rules = []
         if is_socks_masque:
             if arch == "dual":
                 managed_rules.append({"protocol": "quic", "action": "reject"})
@@ -291,20 +325,42 @@ def reconcile_warp_cfg(cfg, doh_server, masque_arch):
                 managed_rules.append({"network": "udp", "action": "reject"})
 
         if sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
+            need_dns_warp = True
+
+    # YouTube 独立出口栈：必须插在全局 resolve 之前，并配对终结 route 动作防止被全局 resolve 覆盖
+    if is_warp_final and yt_mode in ("v4", "v6"):
+        yt_strat = "ipv4_only" if yt_mode == "v4" else "ipv6_only"
+        yt_resolve = {
+            "domain_suffix": list(YT_STACK_DOMAINS),
+            "action": "resolve",
+            "strategy": yt_strat,
+        }
+        if is_masque:
+            need_dns_warp = True
+            yt_resolve["server"] = "dns-warp"
+        yt_route = {
+            "domain_suffix": list(YT_STACK_DOMAINS),
+            "action": "route",
+            "outbound": final_tag,
+        }
+        managed_rules.extend([yt_resolve, yt_route])
+
+    if is_masque:
+        if need_dns_warp:
             servers.append({
                 "type": "https",
                 "tag": "dns-warp",
                 "server": doh_server or "8.8.8.8",
             })
+        if sbs in ("prefer_ipv6", "ipv6_only", "ipv4_only"):
             managed_rules.append({"action": "resolve", "server": "dns-warp", "strategy": sbs})
-
         if is_socks_masque and arch == "dual" and has_backup:
             managed_rules.append({"network": "udp", "outbound": "sbox-warp-2"})
 
-        if managed_rules:
-            sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
-            pos = sniff_idx + 1 if sniff_idx >= 0 else 0
-            rules[pos:pos] = managed_rules
+    if managed_rules:
+        sniff_idx = next((i for i, r in enumerate(rules) if r.get("action") == "sniff"), -1)
+        pos = sniff_idx + 1 if sniff_idx >= 0 else 0
+        rules[pos:pos] = managed_rules
 
     dns["servers"] = servers
     route["rules"] = rules
@@ -332,7 +388,8 @@ elif op == "reconcile_warp":
     cfg = load(args[0])
     doh = args[2] if len(args) > 2 else "8.8.8.8"
     arch = args[3] if len(args) > 3 else ""
-    reconcile_warp_cfg(cfg, doh, arch)
+    yt_stack = args[4] if len(args) > 4 else "auto"
+    reconcile_warp_cfg(cfg, doh, arch, yt_stack)
     save(args[1], cfg)
 elif op == "diff_warp_rules":
     a = load(args[0])
@@ -541,13 +598,26 @@ PY
         reconcile_warp)
             _rw_doh="${3:-8.8.8.8}"
             _rw_arch="${4:-}"
-            jq --arg doh "$_rw_doh" --arg arch "$_rw_arch" '
-              .dns = (.dns // {})
+            _rw_yt="${5:-auto}"
+            jq --arg doh "$_rw_doh" --arg arch "$_rw_arch" --arg yt "$_rw_yt" '
+              ["youtube.com","googlevideo.com","ytimg.com","ggpht.com","youtu.be","youtube-nocookie.com","youtubei.googleapis.com"] as $ytd
+              | ($ytd | sort) as $ytd_s
+              | (if ($yt == "v4" or $yt == "v6") then $yt else "auto" end) as $yt_mode
+              | .dns = (.dns // {})
               | .route = (.route // {})
               | .dns.servers = ((.dns.servers // []) | map(select((.tag // "") != "dns-warp")))
               | .route.rules = ((.route.rules // []) | map(select(
                   (
-                    ((.action // "") == "resolve" and (
+                    (
+                      ((.domain_suffix // []) | type == "array")
+                      and ((.domain_suffix // []) | length > 0)
+                      and (((.domain_suffix // []) | sort) == $ytd_s)
+                      and (
+                        ((.action // "") == "resolve" and ((.strategy // "") == "ipv4_only" or (.strategy // "") == "ipv6_only"))
+                        or ((.action // "") == "route" and ((keys - ["domain_suffix", "action", "outbound"]) | length) == 0)
+                      )
+                    )
+                    or ((.action // "") == "resolve" and (
                       (.server // "") == "dns-warp" or
                       ((.server // "") == "" and ((keys - ["action", "strategy"]) | length) == 0)
                     ))
@@ -557,41 +627,53 @@ PY
                   ) | not
                 )))
               | (.route.final // "") as $final
+              | ($final == "sbox-warp-auto" or $final == "sbox-warp-1" or $final == "sbox-warp-2" or $final == "sbox-warp-3") as $is_warp_final
               | (
-                  ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                  $is_warp_final and
                   any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "socks")
                 ) as $is_socks_masque
               | (
-                  ($final == "sbox-warp-auto" or $final == "sbox-warp-1") and
+                  $is_warp_final and
                   any(.outbounds[]?; (.tag // "") == "sbox-warp-1" and (.type // "") == "direct" and ((.bind_interface // "") | startswith("sboxmq")))
                 ) as $is_tun_masque
               | ($is_socks_masque or $is_tun_masque) as $is_masque
               | any(.outbounds[]?; (.tag // "") == "sbox-warp-2" and (.type // "") == "socks") as $has_bak
               | (if $arch != "" then $arch elif ($is_socks_masque and $has_bak) then "dual" else "" end) as $eff_arch
               | (.dns.strategy // .route.default_domain_resolver.strategy // "") as $s
-              | if $is_masque then
-                  (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then
-                    .dns.servers += [{
-                      type: "https",
-                      tag: "dns-warp",
-                      server: (if $doh != "" then $doh else "8.8.8.8" end)
-                    }]
-                  else . end)
-                  | (
-                      (if ($is_socks_masque and $eff_arch == "dual") then [{"protocol": "quic", "action": "reject"}]
-                       elif ($is_socks_masque and $eff_arch == "l4-socks") then [{"network": "udp", "action": "reject"}]
-                       else [] end)
-                      + (if ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") then [{"action": "resolve", "server": "dns-warp", "strategy": $s}] else [] end)
-                      + (if ($is_socks_masque and $eff_arch == "dual" and $has_bak) then [{"network": "udp", "outbound": "sbox-warp-2"}] else [] end)
-                    ) as $mr
-                  | if ($mr | length) > 0 then
-                      ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
-                      | if $si >= 0 then
-                          .route.rules = (.route.rules[:($si + 1)] + $mr + .route.rules[($si + 1):])
-                        else
-                          .route.rules = ($mr + .route.rules)
-                        end
-                    else . end
+              | ($s == "prefer_ipv6" or $s == "ipv6_only" or $s == "ipv4_only") as $has_global_res
+              | ($is_warp_final and ($yt_mode == "v4" or $yt_mode == "v6")) as $need_yt
+              | ($is_masque and ($has_global_res or $need_yt)) as $need_dw
+              | (if $need_dw then
+                  .dns.servers += [{
+                    type: "https",
+                    tag: "dns-warp",
+                    server: (if $doh != "" then $doh else "8.8.8.8" end)
+                  }]
+                else . end)
+              | (
+                  (if ($is_socks_masque and $eff_arch == "dual") then [{"protocol": "quic", "action": "reject"}]
+                   elif ($is_socks_masque and $eff_arch == "l4-socks") then [{"network": "udp", "action": "reject"}]
+                   else [] end)
+                  + (if $need_yt then
+                      [
+                        (if $is_masque then
+                          {"domain_suffix": $ytd, "action": "resolve", "server": "dns-warp", "strategy": (if $yt_mode == "v4" then "ipv4_only" else "ipv6_only" end)}
+                         else
+                          {"domain_suffix": $ytd, "action": "resolve", "strategy": (if $yt_mode == "v4" then "ipv4_only" else "ipv6_only" end)}
+                         end),
+                        {"domain_suffix": $ytd, "action": "route", "outbound": $final}
+                      ]
+                    else [] end)
+                  + (if ($is_masque and $has_global_res) then [{"action": "resolve", "server": "dns-warp", "strategy": $s}] else [] end)
+                  + (if ($is_socks_masque and $eff_arch == "dual" and $has_bak) then [{"network": "udp", "outbound": "sbox-warp-2"}] else [] end)
+                ) as $mr
+              | if ($mr | length) > 0 then
+                  ((.route.rules | map(.action == "sniff") | index(true)) // -1) as $si
+                  | if $si >= 0 then
+                      .route.rules = (.route.rules[:($si + 1)] + $mr + .route.rules[($si + 1):])
+                    else
+                      .route.rules = ($mr + .route.rules)
+                    end
                 else . end
             ' "$1" > "$2"
             ;;

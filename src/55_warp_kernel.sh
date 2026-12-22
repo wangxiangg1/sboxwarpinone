@@ -8,6 +8,7 @@ WARP_ROUTE_BACKUP="${WARP_DIR}/route-final.before-warp"
 WARP_FALLBACK_STATE="${WARP_DIR}/fallback.state"
 WARP_PAUSE_FLAG="${WARP_DIR}/paused"
 WARP_PIN_FILE="${WARP_DIR}/pin-lane"
+WARP_YT_STACK_FILE="${WARP_DIR}/yt-stack"
 WARP_FALLBACK_DIRECT="${WARP_FALLBACK_DIRECT:-1}"
 WARP_LOG="/var/log/sbox-warp.log"
 WARP_LOCK_DIR="${WARP_DIR}/.lock"
@@ -1754,7 +1755,7 @@ warp_disable_body() {
         return 1
     fi
     warp_cleanup_interfaces
-    rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE" "$WARP_PAUSE_FLAG" "$WARP_PIN_FILE"
+    rm -f "$WARP_ROUTE_BACKUP" "$WARP_FALLBACK_STATE" "$WARP_PAUSE_FLAG" "$WARP_PIN_FILE" "$WARP_YT_STACK_FILE"
     command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已将 sing-box 路由恢复到启用 WARP 前的出站，并移除 sboxwg1/2/3"
     warn "旧 warp 接口和系统策略路由未更改。"
@@ -2244,6 +2245,229 @@ menu_warp_advanced() {
     done
 }
 
+warp_get_yt_stack() {
+    [ -f "$WARP_YT_STACK_FILE" ] || { printf 'auto\n'; return 0; }
+    _ys_val=$(tr -d ' \t\r\n' < "$WARP_YT_STACK_FILE" 2>/dev/null || true)
+    case "$_ys_val" in
+        v4|v6) printf '%s\n' "$_ys_val" ;;
+        *) printf 'auto\n' ;;
+    esac
+}
+
+warp_yt_stack_label() {
+    case "${1:-$(warp_get_yt_stack)}" in
+        v4) printf '强制 IPv4' ;;
+        v6) printf '强制 IPv6' ;;
+        *)  printf '跟随全局' ;;
+    esac
+}
+
+warp_yt_stack_badge() {
+    case "$(warp_get_yt_stack)" in
+        v4) printf '强制 V4' ;;
+        v6) printf '强制 V6' ;;
+        *)  printf '跟随全局' ;;
+    esac
+}
+
+warp_show_yt_stack_summary() {
+    if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
+        return 0
+    fi
+    _ys_cur=$(warp_get_yt_stack)
+    case "$_ys_cur" in
+        v4) _ys_txt="${C_G}强制 IPv4${C_N} ${C_D}(youtube / googlevideo 等)${C_N}" ;;
+        v6) _ys_txt="${C_C}强制 IPv6${C_N} ${C_D}(youtube / googlevideo 等)${C_N}" ;;
+        *)  _ys_txt="${C_D}跟随全局策略${C_N}" ;;
+    esac
+    printf '  %bYT 栈%b %b\n' "$C_D" "$C_N" "$_ys_txt"
+}
+
+warp_set_yt_stack_file() {
+    _ys_target="$1"
+    mkdir -p "$WARP_DIR" 2>/dev/null || return 1
+    chmod 700 "$WARP_DIR" 2>/dev/null || true
+    case "$_ys_target" in
+        auto)
+            rm -f "$WARP_YT_STACK_FILE"
+            ;;
+        v4|v6)
+            printf '%s\n' "$_ys_target" > "$WARP_YT_STACK_FILE" || return 1
+            chmod 600 "$WARP_YT_STACK_FILE" 2>/dev/null || true
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+warp_yt_stack_status() {
+    _ys_mode=$(warp_get_yt_stack)
+    _ys_final="未知"
+    _ys_rule_info="未写入托管规则"
+    if [ -f "$CONF_FILE" ] && detect_json_tool >/dev/null 2>&1; then
+        if [ "$JSON_ENGINE" = "python3" ]; then
+            _ys_meta=$(python3 - "$CONF_FILE" <<'PYEOF' 2>/dev/null || true
+import json, sys
+yt = {"youtube.com","googlevideo.com","ytimg.com","ggpht.com","youtu.be","youtube-nocookie.com","youtubei.googleapis.com"}
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+route = cfg.get("route") or {}
+final = route.get("final") or ""
+strat = ""
+ob = ""
+for r in (route.get("rules") or []):
+    ds = r.get("domain_suffix") or []
+    if isinstance(ds, list) and set(ds) == yt:
+        if r.get("action") == "resolve" and r.get("strategy") in ("ipv4_only", "ipv6_only"):
+            strat = r.get("strategy", "")
+        elif r.get("action") == "route":
+            ob = r.get("outbound", "")
+print(f"{final}|{strat}|{ob}")
+PYEOF
+)
+        else
+            _ys_meta=$(jq -r '
+              ["youtube.com","googlevideo.com","ytimg.com","ggpht.com","youtu.be","youtube-nocookie.com","youtubei.googleapis.com"] as $ytd
+              | ($ytd | sort) as $ytd_s
+              | (.route.final // "") as $f
+              | ([.route.rules[]? | select(((.domain_suffix // []) | type == "array") and (((.domain_suffix // []) | sort) == $ytd_s) and .action == "resolve" and (.strategy == "ipv4_only" or .strategy == "ipv6_only")) | .strategy] | .[0] // "") as $st
+              | ([.route.rules[]? | select(((.domain_suffix // []) | type == "array") and (((.domain_suffix // []) | sort) == $ytd_s) and .action == "route") | .outbound] | .[0] // "") as $ob
+              | "\($f)|\($st)|\($ob)"
+            ' "$CONF_FILE" 2>/dev/null || true)
+        fi
+        _ys_final=$(printf '%s' "$_ys_meta" | cut -d'|' -f1)
+        _ys_strat=$(printf '%s' "$_ys_meta" | cut -d'|' -f2)
+        _ys_ob=$(printf '%s' "$_ys_meta" | cut -d'|' -f3)
+        if [ -n "$_ys_strat" ]; then
+            _ys_rule_info="已生效 (${_ys_strat} -> ${_ys_ob:-$_ys_final})"
+        else
+            _ys_rule_info="无独立规则（跟随全局策略）"
+        fi
+    fi
+    menu_title "YouTube 出口协议栈"
+    echo "  当前偏好  : $(warp_yt_stack_label "$_ys_mode") (${_ys_mode})"
+    echo "  route.final: ${_ys_final:-未知}"
+    echo "  配置状态  : ${_ys_rule_info}"
+    echo "  覆盖域名  : youtube.com / googlevideo.com / ytimg.com / ggpht.com / youtu.be / youtube-nocookie.com / youtubei.googleapis.com"
+    echo "  命令行用法: sbox warp yt-stack [auto|v4|v6|status|menu]"
+}
+
+warp_apply_yt_stack() {
+    _ys_raw="${1:-}"
+    case "$_ys_raw" in
+        v4|4|ipv4|V4) _ys_target="v4" ;;
+        v6|6|ipv6|V6) _ys_target="v6" ;;
+        auto|0|follow|default|off) _ys_target="auto" ;;
+        *)
+            err "用法: sbox warp yt-stack [auto|v4|v6|status|menu]"
+            return 2
+            ;;
+    esac
+
+    _ys_prev=$(warp_get_yt_stack)
+    if ! warp_set_yt_stack_file "$_ys_target"; then
+        err "❌ 写入 YouTube 出口栈配置失败: $WARP_YT_STACK_FILE"
+        return 1
+    fi
+
+    if [ ! -f "$CONF_FILE" ]; then
+        info "✅ 已记录 YouTube 出口栈偏好为「$(warp_yt_stack_label "$_ys_target")」，安装完成后自动生效"
+        return 0
+    fi
+
+    warp_load_mode_env
+    _ys_arch=""
+    [ "$WARP_MODE" = "masque" ] && _ys_arch="$MASQUE_ARCH"
+
+    _ys_bak="${CONF_FILE}.bak.ytstack.$(date +%Y%m%d%H%M%S)"
+    _ys_tmp="${CONF_DIR}/config.ytstack.$$"
+    cp -p "$CONF_FILE" "$_ys_bak" 2>/dev/null || {
+        warp_set_yt_stack_file "$_ys_prev" >/dev/null 2>&1 || true
+        err "❌ 备份配置文件失败"
+        return 1
+    }
+
+    if ! json_reconcile_warp_rules "$CONF_FILE" "$_ys_tmp" "$_ys_arch" "" "$_ys_target"; then
+        rm -f "$_ys_tmp" "$_ys_bak"
+        warp_set_yt_stack_file "$_ys_prev" >/dev/null 2>&1 || true
+        err "❌ 生成 YouTube 出口栈规则失败，已恢复原状态"
+        return 1
+    fi
+
+    if ! "$CORE_BIN" check -c "$_ys_tmp" >/dev/null 2>&1; then
+        "$CORE_BIN" check -c "$_ys_tmp" 2>&1 || true
+        rm -f "$_ys_tmp" "$_ys_bak"
+        warp_set_yt_stack_file "$_ys_prev" >/dev/null 2>&1 || true
+        err "❌ 配置校验失败，已回滚（未改动运行中配置）"
+        return 1
+    fi
+
+    if ! warp_commit_config "$_ys_tmp"; then
+        cp -p "$_ys_bak" "$CONF_FILE" 2>/dev/null || true
+        rm -f "$_ys_bak"
+        warp_set_yt_stack_file "$_ys_prev" >/dev/null 2>&1 || true
+        err "❌ 应用配置并重启 sing-box 失败，已自动回滚"
+        return 1
+    fi
+    rm -f "$_ys_bak"
+
+    _ys_cur_final="direct"
+    if detect_json_tool >/dev/null 2>&1; then
+        if [ "$JSON_ENGINE" = "python3" ]; then
+            _ys_cur_final=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1], encoding="utf-8")).get("route") or {}).get("final") or "direct")' "$CONF_FILE" 2>/dev/null || printf 'direct')
+        else
+            _ys_cur_final=$(jq -r '.route.final // "direct"' "$CONF_FILE" 2>/dev/null || printf 'direct')
+        fi
+    fi
+    if ! warp_is_managed_final "$_ys_cur_final"; then
+        warn "ℹ️ 当前未处于 WARP 托管出口 (${_ys_cur_final:-direct})，已保存偏好「$(warp_yt_stack_label "$_ys_target")」，恢复或启用 WARP 后自动生效"
+        return 0
+    fi
+
+    warp_log "切换 YouTube 出口协议栈为 $(warp_yt_stack_label "$_ys_target") (${_ys_target})"
+    info "✅ YouTube 出口协议栈已切换为: $(warp_yt_stack_label "$_ys_target")（全局策略保持不变）"
+    if [ "$_ys_target" = "v4" ] && command -v yt_guard_is_enabled >/dev/null 2>&1 && yt_guard_is_enabled; then
+        warn "ℹ️ 提示：YouTube 403 自动守护当前仍处于开启状态（仅检测 IPv6），如固定走 V4 可按需在菜单 [5] 关闭"
+    fi
+    return 0
+}
+
+menu_warp_yt_stack() {
+    while true; do
+        menu_title "YouTube 出口协议栈 [$(warp_yt_stack_badge)]"
+        menu_option 1 "跟随全局" "不添加独立规则，跟随全局 DNS 解析策略"
+        menu_option 2 "强制 IPv4" "仅 YouTube 域名走 WARP IPv4（避开 V6 403/断连）"
+        menu_option 3 "强制 IPv6" "仅 YouTube 域名走 WARP IPv6（全局 V4 时可用）"
+        menu_option 4 "查看当前状态" "查看偏好与 config.json 实际生效规则"
+        menu_option 0 "返回"
+        ask_menu "请选择 [0-4]: "
+        case "$REPLY" in
+            1) warp_apply_yt_stack auto || true; pause ;;
+            2) warp_apply_yt_stack v4 || true; pause ;;
+            3) warp_apply_yt_stack v6 || true; pause ;;
+            4) warp_yt_stack_status; pause ;;
+            0|q|Q) return 0 ;;
+            *) warn "无效输入"; pause ;;
+        esac
+    done
+}
+
+warp_yt_stack_command() {
+    _ys_sub="${1:-status}"
+    case "$_ys_sub" in
+        status) warp_yt_stack_status ;;
+        menu)   menu_warp_yt_stack ;;
+        auto|v4|v6|4|6|ipv4|ipv6|V4|V6|follow|default|off)
+            warp_apply_yt_stack "$_ys_sub"
+            ;;
+        *)
+            err "用法: sbox warp yt-stack [auto|v4|v6|status|menu]"
+            return 2
+            ;;
+    esac
+}
+
 run_warp_setup() {
     if [ "${1:-}" = "auto" ]; then
         warp_install
@@ -2272,9 +2496,10 @@ run_warp_setup() {
             menu_option 4 "暂停 WARP 出口" "临时切回直连，保留账号与接口"
         fi
         menu_option 5 "YouTube 403 自动守护${_yt_badge}"
-        menu_option 6 "高级设置" "换模式 / 架构 / 保活 / 重注册 / 卸载"
+        menu_option 6 "YouTube 出口栈 [$(warp_yt_stack_badge)]" "独立强制 YouTube 走 WARP V4 / V6"
+        menu_option 7 "高级设置" "换模式 / 架构 / 保活 / 重注册 / 卸载"
         menu_option 0 "返回主菜单"
-        ask_menu "请选择 [0-6]: "
+        ask_menu "请选择 [0-7]: "
         _warp_choice="$REPLY"
         case "$_warp_choice" in
             1)
@@ -2308,7 +2533,8 @@ run_warp_setup() {
                 pause
                 ;;
             5) yt_guard_menu ;;
-            6) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
+            6) menu_warp_yt_stack ;;
+            7) menu_warp_advanced; warp_invalidate_exit_ip_cache ;;
             0|q|Q) return 0 ;;
             *) warn "无效输入: $_warp_choice"; pause ;;
         esac
@@ -2344,6 +2570,10 @@ warp_command() {
         yt-guard)
             shift
             yt_guard_command "$@"
+            ;;
+        yt-stack)
+            shift
+            warp_yt_stack_command "$@"
             ;;
         pause)
             if [ "$WARP_MODE" = "masque" ] && command -v masque_pause >/dev/null 2>&1; then
@@ -2387,7 +2617,7 @@ warp_command() {
         daemon) warp_daemon ;;
         log) tail -n 100 "$WARP_LOG" 2>/dev/null || warn "暂无 WARP 保活日志" ;;
         *)
-            err "用法: sbox warp [menu|install|status|repair|switch [1|2|3|auto]|refresh|yt-guard|pause|resume|api|disable|masque|daemon|log]"
+            err "用法: sbox warp [menu|install|status|repair|switch [1|2|3|auto]|refresh|yt-guard|yt-stack [auto|v4|v6|status]|pause|resume|api|disable|masque|daemon|log]"
             return 2
             ;;
     esac

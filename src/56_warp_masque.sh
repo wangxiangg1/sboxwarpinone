@@ -2165,7 +2165,7 @@ masque_uninstall() (
         fi
     fi
     masque_remove_services
-    rm -f "$MASQUE_CONF_MAIN" "$MASQUE_CONF_BACKUP" "$WARP_MODE_ENV" "$WARP_PAUSE_FLAG" "$WARP_ROUTE_BACKUP" "$WARP_PIN_FILE" "$MASQUE_BIN"
+    rm -f "$MASQUE_CONF_MAIN" "$MASQUE_CONF_BACKUP" "$WARP_MODE_ENV" "$WARP_PAUSE_FLAG" "$WARP_ROUTE_BACKUP" "$WARP_PIN_FILE" "$WARP_YT_STACK_FILE" "$MASQUE_BIN"
     command -v yt_guard_uninstall >/dev/null 2>&1 && yt_guard_uninstall
     info "✅ 已彻底卸载 WARP MASQUE（sing-box 本体与入站节点不受影响）"
 )
