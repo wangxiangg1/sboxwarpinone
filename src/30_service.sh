@@ -546,11 +546,14 @@ check_and_migrate_services() {
         fi
     fi
 
-    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）
+    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）；内核态自动无感清理历史僵尸 IPv4/IPv6 地址
     _cm_tier_main=""
     _cm_tier_bak=""
     if command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env
+        if [ "$WARP_MODE" != "masque" ] && command -v warp_prune_all_stale_addrs >/dev/null 2>&1; then
+            warp_prune_all_stale_addrs 0 || true
+        fi
         if [ "$WARP_MODE" = "masque" ] && command -v masque_calc_mem_tier >/dev/null 2>&1; then
             if masque_is_dual_arch; then
                 _cm_tier_main=$(masque_calc_mem_tier "dual-main")

@@ -330,6 +330,74 @@ warp_add_policy_rule() {
     return 1
 }
 
+warp_prune_stale_iface_addrs() {
+    _wp_iface="$1"
+    _wp_fam="$2"
+    _wp_keep=$(printf '%s' "${3:-}" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')
+    [ -n "$_wp_iface" ] && [ -n "$_wp_keep" ] || { printf '0\n'; return 0; }
+    ip link show dev "$_wp_iface" >/dev/null 2>&1 || { printf '0\n'; return 0; }
+    case "$_wp_keep" in
+        */*) ;;
+        *)
+            if [ "$_wp_fam" = "6" ]; then
+                _wp_keep="${_wp_keep}/128"
+            else
+                _wp_keep="${_wp_keep}/32"
+            fi
+            ;;
+    esac
+    if [ "$_wp_fam" = "6" ]; then
+        _wp_addrs=$(ip -6 addr show dev "$_wp_iface" scope global 2>/dev/null | awk '/inet6 / { print tolower($2) }' || true)
+    else
+        _wp_addrs=$(ip -4 addr show dev "$_wp_iface" scope global 2>/dev/null | awk '/inet / { print tolower($2) }' || true)
+    fi
+    [ -n "$_wp_addrs" ] || { printf '0\n'; return 0; }
+    # 安全保护：仅当目标活跃地址确实已在网卡上时，才清理其余历史旧地址
+    printf '%s\n' "$_wp_addrs" | grep -Fxq "$_wp_keep" || { printf '0\n'; return 0; }
+    _wp_removed=0
+    for _wp_a in $_wp_addrs; do
+        [ "$_wp_a" = "$_wp_keep" ] && continue
+        if ip "-$_wp_fam" address del "$_wp_a" dev "$_wp_iface" >/dev/null 2>&1; then
+            _wp_removed=$((_wp_removed + 1))
+        fi
+    done
+    printf '%s\n' "$_wp_removed"
+}
+
+warp_prune_all_stale_addrs() {
+    _wqa_quiet="${1:-0}"
+    command -v ip >/dev/null 2>&1 || return 0
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+    [ "${WARP_MODE:-}" = "masque" ] && return 0
+    [ -s "$WARP_FILE" ] || return 0
+    _wqa_total=0
+    _wqa_detail=""
+    _wqa_slot=1
+    while [ "$_wqa_slot" -le 3 ]; do
+        _wqa_if=$(warp_interface_name "$_wqa_slot")
+        if ip link show dev "$_wqa_if" >/dev/null 2>&1; then
+            _wqa_acc=$(warp_account_json "$_wqa_slot" 2>/dev/null || true)
+            if [ -n "$_wqa_acc" ]; then
+                _wqa_v4=$(printf '%s\n' "$_wqa_acc" | jq -r '.v4 // empty' 2>/dev/null || true)
+                _wqa_v6=$(printf '%s\n' "$_wqa_acc" | jq -r '.v6 // empty' 2>/dev/null || true)
+                _wqa_r4=$(warp_prune_stale_iface_addrs "$_wqa_if" 4 "$_wqa_v4")
+                _wqa_r6=$(warp_prune_stale_iface_addrs "$_wqa_if" 6 "$_wqa_v6")
+                _wqa_sum=$((_wqa_r4 + _wqa_r6))
+                if [ "$_wqa_sum" -gt 0 ]; then
+                    _wqa_total=$((_wqa_total + _wqa_sum))
+                    _wqa_detail="${_wqa_detail:+$_wqa_detail, }${_wqa_if}:-${_wqa_sum}"
+                fi
+            fi
+        fi
+        _wqa_slot=$((_wqa_slot + 1))
+    done
+    if [ "$_wqa_total" -gt 0 ]; then
+        warp_log "已自动清理历史僵尸地址共 ${_wqa_total} 个 (${_wqa_detail})"
+        [ "$_wqa_quiet" = "1" ] || info "🧹 已自动清理 WARP 网卡上 ${_wqa_total} 个历史旧 IP 地址 (${_wqa_detail})"
+    fi
+    return 0
+}
+
 warp_apply_interface() {
     _warp_slot="$1"
     _warp_endpoint="$2"
@@ -384,11 +452,13 @@ warp_apply_interface() {
     rm -f "$_warp_key_file"
 
     ip -4 address replace "$_warp_v4" dev "$_warp_iface" || return 1
+    warp_prune_stale_iface_addrs "$_warp_iface" 4 "$_warp_v4" >/dev/null 2>&1 || true
     ip link set mtu 1280 up dev "$_warp_iface" || return 1
     ip -4 route replace default dev "$_warp_iface" table "$_warp_table" || return 1
     warp_add_policy_rule 4 "$_warp_iface" "$_warp_table" || return 1
 
     if ip -6 address replace "$_warp_v6" dev "$_warp_iface" 2>/dev/null; then
+        warp_prune_stale_iface_addrs "$_warp_iface" 6 "$_warp_v6" >/dev/null 2>&1 || true
         ip -6 route replace default dev "$_warp_iface" table "$_warp_table" || return 1
         warp_add_policy_rule 6 "$_warp_iface" "$_warp_table" || return 1
     else
@@ -415,7 +485,7 @@ warp_read_exit_ip() {
     _warp_ip_iface="$1"
     _warp_ip_family="$2"
     _warp_ip_trace=$(curl -fsS "-$_warp_ip_family" --interface "$_warp_ip_iface" \
-        --connect-timeout 1 --max-time 3 "$WARP_CHECK_URL" 2>/dev/null) || return 1
+        --connect-timeout 2 --max-time 4 "$WARP_CHECK_URL" 2>/dev/null) || return 1
     _warp_ip_mode=$(printf '%s\n' "$_warp_ip_trace" | awk -F= '$1 == "warp" { print $2; exit }')
     case "$_warp_ip_mode" in
         on|plus) ;;
@@ -1627,6 +1697,7 @@ warp_repair_once() (
     trap 'warp_unlock' EXIT
     trap 'warp_unlock; exit 1' HUP INT TERM
 
+    warp_prune_all_stale_addrs 1 || true
     warp_ensure_fallback_state || exit 1
     _warp_mode=$(warp_fallback_mode)
     _warp_allow_reg=1
