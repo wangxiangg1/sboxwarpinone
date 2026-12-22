@@ -3,7 +3,7 @@
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
 # 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
-# 版本    : 1.2.22
+# 版本    : 1.2.23
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.22"
+SCRIPT_VERSION="1.2.23"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -5359,6 +5359,10 @@ warp_refresh_slot_ip() {
         sleep 1
         if [ "$_warp_check_mode" = "yt" ]; then
             _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+            if [ -z "$_warp_new_ip" ]; then
+                sleep 2
+                _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+            fi
         else
             _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
         fi
@@ -5391,7 +5395,11 @@ warp_refresh_slot_ip() {
         _warp_try=$((_warp_try + 1))
     done
 
-    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新（Cloudflare 同 PoP 可能持续分配相同 IPv4）"
+    if [ "$_warp_check_mode" = "yt" ]; then
+        warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未脱离 YouTube 403（Cloudflare 同 PoP 可能持续分配受限 IPv6 段，建议改用 sbox warp yt-stack v4）"
+    else
+        warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新（Cloudflare 同 PoP 可能持续分配相同 IPv4）"
+    fi
     return 1
 }
 
@@ -8724,7 +8732,7 @@ yt_guard_refresh_and_verify_channel() {
     esac
 }
 
-yt_guard_run() {
+yt_guard_run() (
     _yt_manual=0
     [ "${1:-}" = "--manual" ] && _yt_manual=1
 
@@ -8732,33 +8740,33 @@ yt_guard_run() {
     if ! command -v curl >/dev/null 2>&1; then
         warp_log "YouTube 403 巡检失败: 缺少 curl 命令 (PATH=${PATH})"
         [ "$_yt_manual" = "1" ] && err "❌ 缺少 curl 命令，无法执行检测"
-        return 1
+        exit 1
     fi
     if [ "$WARP_MODE" = "masque" ]; then
         if [ "$INIT" = "openrc" ] && ! command -v rc-service >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 rc-service 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 rc-service 命令"
-            return 1
+            exit 1
         elif [ "$INIT" = "systemd" ] && ! command -v systemctl >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 systemctl 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 systemctl 命令"
-            return 1
+            exit 1
         fi
     else
         if ! command -v ip >/dev/null 2>&1 || ! command -v wg >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 ip 或 wg 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 ip 或 wg 命令"
-            return 1
+            exit 1
         fi
     fi
 
     if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 尚未配置 WARP，跳过 YouTube 403 检测"
-        return 0
+        exit 0
     fi
     if warp_is_paused; then
         [ "$_yt_manual" = "1" ] && info "ℹ️ WARP 当前处于暂停状态，跳过检测"
-        return 0
+        exit 0
     fi
     if command -v warp_get_yt_stack >/dev/null 2>&1; then
         _yt_stack_mode=$(warp_get_yt_stack)
@@ -8766,7 +8774,7 @@ yt_guard_run() {
             yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "YouTube 已固定走 V4，跳过 V6 巡检"
             yt_guard_state_set "YT_GUARD_MAIN_SUMMARY" "跳过(YT栈=V4)"
             [ "$_yt_manual" = "1" ] && info "ℹ️ 当前 YouTube 出口栈已固定为 IPv4 (yt-stack=v4)，已跳过 IPv6 403 巡检"
-            return 0
+            exit 0
         fi
     fi
 
@@ -8780,7 +8788,7 @@ yt_guard_run() {
 
     if ! warp_lock; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 已有 WARP 管理或巡检任务正在执行，本次跳过"
-        return 0
+        exit 0
     fi
     trap 'warp_unlock' EXIT
     trap 'warp_unlock; exit 1' HUP INT TERM
@@ -8789,7 +8797,7 @@ yt_guard_run() {
     if ! yt_guard_is_valid_v6 "$_yt_aaaa"; then
         warp_log "YouTube 403 巡检跳过: DoH 获取 www.youtube.com AAAA 失败"
         [ "$_yt_manual" = "1" ] && err "❌ DoH 获取 www.youtube.com AAAA 失败，请检查网络连通性"
-        return 1
+        exit 1
     fi
 
     _yt_now=$(date +%s)
@@ -8800,7 +8808,7 @@ yt_guard_run() {
         warp_log "YouTube 403 巡检跳过: 未检测到运行中的 WARP 通道 (mode=${WARP_MODE}, init=${INIT})"
         yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "未检测到运行中的 WARP 通道"
         [ "$_yt_manual" = "1" ] && warn "⚠️ 当前没有运行中的 WARP 通道"
-        return 0
+        exit 0
     fi
     if [ "$WARP_MODE" = "masque" ]; then
         _yt_max_retries="${YT_MAX_RETRIES:-2}"
@@ -8951,8 +8959,8 @@ yt_guard_run() {
         warp_invalidate_exit_ip_cache
     fi
     [ "$_yt_manual" = "1" ] && info "✅ YouTube IPv6 巡检完成: ${_yt_summary:-无异常}"
-    return 0
-}
+    exit 0
+)
 
 yt_guard_schedule_type() {
     if [ "$INIT" = "openrc" ] || [ "$OS_TYPE" = "alpine" ]; then
@@ -9344,6 +9352,7 @@ yt_guard_menu() {
             2)
                 info "⏳ 正在手动巡检 WARP 出口 YouTube IPv6 状态（约 5-15 秒），请稍候..."
                 yt_guard_run --manual
+                warp_invalidate_exit_ip_cache
                 pause
                 ;;
             3)
@@ -9390,40 +9399,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBsRDVtZjd5ZFlVOXJJTHQv
-RmZrTnB3IDE0CkszMUdqT1o2cHR4aUpRZ3BRUWtreURYaUJNOTU3NDU4TVJ3cmZy
-Q2JZam8KLS0tIG1Ka2ZDOHRoaDk4K3c4MEVyTitJZ1R3TDBERDRVaFlFSThVZ21T
-OWhlWVkKF8+7hjsQpUmIigDastUtg1xP9j/y2lwa7PYnu19iI33AFegqnpKwEJs5
-GdiwWyb9FUwxpWSxFpI2oiSHDkj/684OGTvTcNRI2omLdO6JmxtGHMcdDqbVO1tI
-lOICwfC9VOuznju21v3cJLL1nwLqrgqi6xCxEXVeBkm6mAq94H+uOgsINF6rwg5x
-ADwcJFGF+h1xy6rfW+dV7QD1DSfrBZAe0Ly68EB1KJnWx1fMnH3onzmO+Se7xWxo
-tY/1HLRkJb7/95bfdG1W30KuUVR6FQPPFjbyshI3VTxm2lZS2fiTSX86qtnNaIbU
-0pedFlivgmMaP35mNBBv1YPpsN+VnPc+yZd6SQ928NMGJc/Gx114tNJ/YG6Hz+dS
-qwy79VbdZKkB11hUEmluWBBqjhZ7D8OQ5IkemBnbN32oJl6pHTwor2w8Wzg6L3mA
-TiT4AMEtVnLUttt3tct6Vff08cLb3zf4tuX25dlTLaUKKQ28isdQSiEfLvJIoC7H
-Zn7HXWjNcOPVECjcsNBSH4WN9focO91BfttUPiHa3/b4PCzRWmIO3/WeChK9pHFZ
-ynT6PZS0i/3ZeYS0Rah2ydEhMJGgcBrktShfNrYQWN0xjMrb6VLSfDWWDuCIY+sI
-5iyISm6+eZy8UreaP3PHewWzQxUJeob6hrpbVlFO6m7e5Gc4EA4kSOcP+zqCpKSf
-IZWNtRTT7whmmXKPcj32zEdMTbitnCejf0Q6AWqt13bMpnE/W/mJmAdOzW4kcWiQ
-Sz3AcbV2Hll7+pHvKfVbjcAHS0a06MCKXYW1cgZ+0t2a928B/vKSEY7+UBDq1fMT
-TDwY5EzQzgK2q5a6vH/q5jrEuYs2rwTmCKMrVmU2kfFE+78L6ioT22HLOnMyKkkv
-y2zkvU78M5Ch/EdWVeXSVN11u0/VNycePLcnxwiS7h0rxSbuqOFHKn+P65JIVgEJ
-VFMEeqvMj44TaU5dpC4Ihk0YnCLGqcqf4E312NfJ7f3HQ8z52S4MC/w3Dxk+cPUe
-VtahFTIzJTU+BcJ6HknTsPecRNCM+q0Ji28REGnpNG9VFweABf2N4iNrdj9BuoZd
-S5MTPgPtHD6hcdnFgEzbhW1myo2yCRwoibyV2YjerkatM6PuIFYabrFeH1jxmQMN
-aEfJzQP4VN0YIH/tjP2ujHDxsIv6USa6rawPPRd2z77xMPtJuMRyCRTTsRkD9xtt
-7uEOR2puNOuRcTTMfOuW+hCYlJdk+5QtsZRhzx5JF2hE8XSd7wDozQDooadavyWn
-zRkb15m2nit1pv/zZN9pTaG6mcmQrm2hc8w/Dz1VWhU7ul/0HD9UhRLOCfiV2OjL
-VPgLHo3pBxDXkyirgIQV/UlOeZdqNSKVPX7HMTpIXtKlW20O6yqc4rQzpwQcTOvX
-44yaEXDUmD8XkeHP2EqaAA8gl5v0pdGaY7TdseeNIk7DXJV0x5jx00Sf9vuXwUsq
-wVIVLnsOi8goSkGog9RW6UfKjs3j8QtfIXSBtI1joyFGRMYGlow3r5t40t9skd+R
-Idgc5EwVR0yX5MaFOMUM1I0swNBSxMKaWUUFIcrlEiHPIFPrUKHALHUKd92grvkd
-4gJEL6BD5SDgA5uKDNR7b/XX6jnlgjI0ODUgsw+HkwEWREDFtxtEdB/CPDZ291fM
-8k2/QOBwHmlv2A8807m/7H4zaeWBYs/Jw0Te7B9uTXHrB0ssZcJvpd7m3HQYxghg
-UadTTmWu/7KT2ZA1b2/Q7GMyhwAt8Ae5kRAIfGmv+s7ZLCv+vkMPL1pDnQzKQfxh
-eXpjJBVGhmeUCmtSBaQXokb1GNlhN2pYK2Zy2UzQXAqqAIfT7N5AdhqxqUzRU0MW
-mqFsL5xTwgKmmYwjfmmMnLsFxdYrm64mQwYkaodu0CtjejFewh/pvxBouQKm3Zxs
-PL9GsRZ928U/M2/M0sEW0sSR1Npj
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBMMUJIblg3VDRCYW9RNVhW
+Q0dDbklBIDE0CnRVZk9RWUJBSXRpTFd3TFVkQTRHcHk5OTVIUjNSRXhxdFkyZ0ht
+Qm95aFUKLS0tIExMOWR1R3czODBUT2pvcTkwUnZ6c1dMT21obC9UMjBiTEx5a2l2
+dEJFUVEKi60QVKgrBc5HUlDdC68/7NdPudTqyiyrOX6XYbdOBVoFUp+4Z6KYKk94
+MtUpBT9MVII7b6WPUc9toiXvx4TLRd0k1HXIlDyA0GKLJB72cG3WRm2OnNaDn/FR
+h5cCy8ATQ/ger6ubg9oVfQChDFaNb6V7rDnfdtu5mHie0f/ozwIs6jxkx8D/s+co
+Slr9rgWJqFicWXNUOx2GjSj6mzzWPHF/JttTPxZfNNP/f1fUI1KWAt5Qo4EjbsQE
++htax2lR+xGdbmUWUZenzRaY2OVWgUOZA+3q+0KSrWtsnNLFK4HUl0o0hbOFbIlV
+DJCl5fKMWk6gRImO3Ktw7kYHkG+R15ktds4vNmxK8LGT7lI6+9R7jOWVTCnJyKxl
+S7uA9PSduYeg8gFVOlHGCtC6sGvvHMDHJw0m557L88epRghjGtRdPx8qdYz43rNz
+Su6JdPrQLtnwtJyK77e0qCy0XErIBAg7ZScsmSJrACx2QNHNK+Ex5BE3ieMheKmS
+W/OpDioOq1jMMgmkfuEi/+EaJycW1ekaFojVfTV3YjehQi3sijbH9fHm7Vv5Jzls
+/MNzEGbScBEpGFCGODcuKkoH+sGtj0DKcpNMrGy+0m1U+XnS0Gb90UR6kjAmc3jr
+/mwSt4njol2wibjjbSUexnBNof9b7VZKvajYfjuGlB2/7qyY0V5ncccj/AnqZHGz
+zfKPM2EJ4O+dLNB3/TyY2qab71T0odI/PJreKJLz+2Io/DMBMNtQ3xaqay1upIEJ
+hCNvFRSHtpr1lmbhF8fhkehsuJKp8W43yN7FPw7jmbakdo5lSP9sISO+UBabidGu
+vSCkIuJQOL9+1tOQgEfUtzlk3SkDfMtw7h4Ge3nbfnBsA5ZPp6CoQO2Xx+W6oyTn
+bqpVJPaCDBZlmIzTqQfVzAyyJF0u5Wa6Ur8+ZammGp7R+uTM/t8zWU9eVphTBf5w
+7TbX8ctfQR2th94C81XrBirFLmQp9zSilHasftTe/8E77XGSLeD7EkMOo4s/zmzb
+Ex13q7uiErh099MpCIHlOqZe83Km+1xTiVmwwCwzCjes/t8ve0d8haQcd5B5fDrT
+ujgyd4fEvCEXnSQX0dtZxAQ2IUyVz8qQ7Z9GWnwFIlTnTTmlNgfmqWYXWghLKLal
+1N2Ii4iapRXBPhbhVyFdoa95/el9jydvNeMQaZ4tRJRGidabq4i+ZWtsXWfOtBsX
+ljbG+s1zgZSsklp2kMaEK1xqrNo2/ctnmIcrWFYykXBG1qPvDCWufiLvrHula+Q+
+y/DAyPCbneomaFw3y+d37nExNZDYPWRnOzJ6p45hxhE0Llc5on0ozRSdnAxZqlur
+ZxqPwELFczum5Nta76c990xV6radoUecq3jiON+Z34nRCRASgzZnJ0E3vUAFkmxO
+YG9u+F8IYiJHptJ7WWJ95svm8RuiPBx1vhAYcK6zBaErlj0wJKdMoMQXRuePRtUs
+ZX5YBNTk2zyQiEoq5tSeb/9EAdHStYjkP/+qUV8Iw3Spi60PLfw+i1u3vgUWaI2q
+ii8YZXEF1fABPr32ddcGivjdi+/7wQP6dLDFpGwRvs8+GO4/IZDaY974jWiSTU1A
+Wg7iOgXo7S/9HYlmifPIMuCSVX8O4RreaqDZPdwz6lw2Z/1mwKk6awEZ6Wq1JF8X
+jULa7oLBz4EhuSUQDiSrA+Xf1soZKGkQnlcG227KBG0pFAy6svDORHpDdxVIqYB3
+8BPNu9poeD9J5jxYpf8kvbVhyb85HwPvvCKqZIPjDv75x1RgU9QLjth9j1WMNef+
+LnMGoLCeF1DcNe/Yx1TWeD7JXkOB2Ih1Oj24LBBb1hlBHkBU546nh2rULBH441bK
+UINsCPsZ1/0nn+zFenXf/1JpFS0//ULSpGCUlQBoWZ0Slkq8rl5ud77JQfKP7dWl
+rmPKkbwue7Fsu+ZY3E3oO/xD3zQe
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
