@@ -14,7 +14,12 @@ YT_GUARD_DEFAULT_INTERVAL="${YT_GUARD_DEFAULT_INTERVAL:-10}"
 YT_DEBOUNCE_DELAY="${YT_DEBOUNCE_DELAY:-3}"
 YT_CIRCUIT_THRESHOLD="${YT_CIRCUIT_THRESHOLD:-2}"
 YT_PROBE_URL="https://www.youtube.com/youtubei/v1/next?prettyPrint=false"
+YT_PROBE_PLAYER_URL="https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+YT_PROBE_RSS_URL="https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw"
 YT_PROBE_BODY='{"context":{"client":{"clientName":"WEB","clientVersion":"2.20260101.00.00"}},"videoId":"9IkxOK92Xvs"}'
+YT_PROBE_CONNECT_TIMEOUT="${YT_PROBE_CONNECT_TIMEOUT:-5}"
+YT_PROBE_MAX_TIME="${YT_PROBE_MAX_TIME:-12}"
+YT_PROBE_RSS_MAX_TIME="${YT_PROBE_RSS_MAX_TIME:-6}"
 
 yt_guard_is_valid_v6() {
     case "${1:-}" in
@@ -181,19 +186,96 @@ yt_guard_cooldown_step() {
     fi
 }
 
+yt_guard_fmt_sec() {
+    _yt_fs_raw="${1:-0}"
+    awk -v t="$_yt_fs_raw" 'BEGIN { if (t+0 <= 0) print "0.0"; else printf "%.1f", t+0 }' 2>/dev/null || printf '%s' "$_yt_fs_raw"
+}
+
+yt_guard_curl_metric() {
+    _yt_cm_method="$1"
+    _yt_cm_url="$2"
+    _yt_cm_aaaa="$3"
+    _yt_cm_mode="$4"
+    _yt_cm_target="$5"
+    _yt_cm_max="${6:-$YT_PROBE_MAX_TIME}"
+
+    if [ "$_yt_cm_mode" = "socks" ]; then
+        if [ "$_yt_cm_method" = "POST" ]; then
+            _yt_cm_out=$(curl -s -o /dev/null -w '%{http_code}|%{time_total}' \
+                -x "socks5://127.0.0.1:${_yt_cm_target}" \
+                --connect-timeout "$YT_PROBE_CONNECT_TIMEOUT" --max-time "$_yt_cm_max" \
+                --resolve "www.youtube.com:443:[${_yt_cm_aaaa}]" \
+                -X POST "$_yt_cm_url" \
+                -H "Content-Type: application/json" \
+                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000|0')
+        else
+            _yt_cm_out=$(curl -s -o /dev/null -w '%{http_code}|%{time_total}' \
+                -x "socks5://127.0.0.1:${_yt_cm_target}" \
+                --connect-timeout "$YT_PROBE_CONNECT_TIMEOUT" --max-time "$_yt_cm_max" \
+                --resolve "www.youtube.com:443:[${_yt_cm_aaaa}]" \
+                "$_yt_cm_url" 2>/dev/null || printf '000|0')
+        fi
+    else
+        if [ "$_yt_cm_method" = "POST" ]; then
+            _yt_cm_out=$(curl -6 -s -o /dev/null -w '%{http_code}|%{time_total}' \
+                --interface "$_yt_cm_target" \
+                --connect-timeout "$YT_PROBE_CONNECT_TIMEOUT" --max-time "$_yt_cm_max" \
+                --resolve "www.youtube.com:443:[${_yt_cm_aaaa}]" \
+                -X POST "$_yt_cm_url" \
+                -H "Content-Type: application/json" \
+                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000|0')
+        else
+            _yt_cm_out=$(curl -6 -s -o /dev/null -w '%{http_code}|%{time_total}' \
+                --interface "$_yt_cm_target" \
+                --connect-timeout "$YT_PROBE_CONNECT_TIMEOUT" --max-time "$_yt_cm_max" \
+                --resolve "www.youtube.com:443:[${_yt_cm_aaaa}]" \
+                "$_yt_cm_url" 2>/dev/null || printf '000|0')
+        fi
+    fi
+
+    _yt_cm_code=${_yt_cm_out%%|*}
+    _yt_cm_time=${_yt_cm_out#*|}
+    case "$_yt_cm_code" in ''|*[!0-9]*) _yt_cm_code="000" ;; esac
+    _yt_cm_time=$(yt_guard_fmt_sec "$_yt_cm_time")
+    printf '%s|%s\n' "$_yt_cm_code" "$_yt_cm_time"
+}
+
+yt_guard_probe_pair_metric() {
+    _yt_pp_mode="$1"
+    _yt_pp_target="$2"
+    _yt_pp_aaaa="$3"
+    _yt_pp_with_rss="${4:-0}"
+
+    _yt_pp_n=$(yt_guard_curl_metric "POST" "$YT_PROBE_URL" "$_yt_pp_aaaa" "$_yt_pp_mode" "$_yt_pp_target" "$YT_PROBE_MAX_TIME")
+    _yt_pp_nc=${_yt_pp_n%%|*}
+    _yt_pp_nt=${_yt_pp_n#*|}
+
+    if [ "$_yt_pp_nc" = "403" ] || yt_guard_is_transient_code "$_yt_pp_nc"; then
+        printf '%s|%s|%s|-|0.0|-\n' "$_yt_pp_nc" "$_yt_pp_nc" "$_yt_pp_nt"
+        return 0
+    fi
+
+    _yt_pp_p=$(yt_guard_curl_metric "POST" "$YT_PROBE_PLAYER_URL" "$_yt_pp_aaaa" "$_yt_pp_mode" "$_yt_pp_target" "$YT_PROBE_MAX_TIME")
+    _yt_pp_pc=${_yt_pp_p%%|*}
+    _yt_pp_pt=${_yt_pp_p#*|}
+
+    _yt_pp_final="$_yt_pp_pc"
+
+    _yt_pp_rc="-"
+    if [ "$_yt_pp_with_rss" = "1" ] && [ "$_yt_pp_final" != "403" ] && ! yt_guard_is_transient_code "$_yt_pp_final"; then
+        _yt_pp_r=$(yt_guard_curl_metric "GET" "$YT_PROBE_RSS_URL" "$_yt_pp_aaaa" "$_yt_pp_mode" "$_yt_pp_target" "$YT_PROBE_RSS_MAX_TIME")
+        _yt_pp_rc=${_yt_pp_r%%|*}
+    fi
+
+    printf '%s|%s|%s|%s|%s|%s\n' "$_yt_pp_final" "$_yt_pp_nc" "$_yt_pp_nt" "$_yt_pp_pc" "$_yt_pp_pt" "$_yt_pp_rc"
+}
+
 yt_guard_probe_wg_slot() {
     _yt_slot="$1"
     _yt_aaaa="$2"
     _yt_iface=$(warp_interface_name "$_yt_slot")
-    _yt_code=$(curl -6 -s -o /dev/null -w '%{http_code}' \
-        --interface "$_yt_iface" \
-        --connect-timeout 4 --max-time 8 \
-        --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
-        -X POST "$YT_PROBE_URL" \
-        -H "Content-Type: application/json" \
-        -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
-    [ -n "$_yt_code" ] || _yt_code="000"
-    printf '%s\n' "$_yt_code"
+    _yt_res=$(yt_guard_probe_pair_metric "iface" "$_yt_iface" "$_yt_aaaa" "0")
+    printf '%s\n' "${_yt_res%%|*}"
 }
 
 yt_guard_probe_masque_port() {
@@ -201,43 +283,63 @@ yt_guard_probe_masque_port() {
     _yt_aaaa="$2"
     case "$_yt_port" in
         ''|*[!0-9]*)
-            _yt_code=$(curl -6 -s -o /dev/null -w '%{http_code}' \
-                --interface "$_yt_port" \
-                --connect-timeout 4 --max-time 8 \
-                --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
-                -X POST "$YT_PROBE_URL" \
-                -H "Content-Type: application/json" \
-                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+            _yt_res=$(yt_guard_probe_pair_metric "iface" "$_yt_port" "$_yt_aaaa" "0")
             ;;
         *)
-            _yt_code=$(curl -s -o /dev/null -w '%{http_code}' \
-                -x "socks5://127.0.0.1:${_yt_port}" \
-                --connect-timeout 4 --max-time 8 \
-                --resolve "www.youtube.com:443:[${_yt_aaaa}]" \
-                -X POST "$YT_PROBE_URL" \
-                -H "Content-Type: application/json" \
-                -d "$YT_PROBE_BODY" 2>/dev/null || printf '000')
+            _yt_res=$(yt_guard_probe_pair_metric "socks" "$_yt_port" "$_yt_aaaa" "0")
             ;;
     esac
-    [ -n "$_yt_code" ] || _yt_code="000"
-    printf '%s\n' "$_yt_code"
+    printf '%s\n' "${_yt_res%%|*}"
+}
+
+yt_guard_probe_channel_detail() {
+    _yt_ch="$1"
+    _yt_aaaa="$2"
+    _yt_with_rss="${3:-0}"
+    case "$_yt_ch" in
+        wg1|wg2|wg3)
+            _yt_if=$(warp_interface_name "${_yt_ch#wg}")
+            yt_guard_probe_pair_metric "iface" "$_yt_if" "$_yt_aaaa" "$_yt_with_rss"
+            ;;
+        mq_main)
+            _yt_t=$(masque_lane_target main)
+            case "$_yt_t" in
+                ''|*[!0-9]*) yt_guard_probe_pair_metric "iface" "$_yt_t" "$_yt_aaaa" "$_yt_with_rss" ;;
+                *) yt_guard_probe_pair_metric "socks" "$_yt_t" "$_yt_aaaa" "$_yt_with_rss" ;;
+            esac
+            ;;
+        mq_backup)
+            _yt_t=$(masque_lane_target backup)
+            case "$_yt_t" in
+                ''|*[!0-9]*) yt_guard_probe_pair_metric "iface" "$_yt_t" "$_yt_aaaa" "$_yt_with_rss" ;;
+                *) yt_guard_probe_pair_metric "socks" "$_yt_t" "$_yt_aaaa" "$_yt_with_rss" ;;
+            esac
+            ;;
+        *) printf '000|000|0.0|-|0.0|-\n' ;;
+    esac
 }
 
 yt_guard_probe_channel() {
     _yt_ch="$1"
     _yt_aaaa="$2"
-    case "$_yt_ch" in
-        wg1|wg2|wg3)
-            yt_guard_probe_wg_slot "${_yt_ch#wg}" "$_yt_aaaa"
-            ;;
-        mq_main)
-            yt_guard_probe_masque_port "$(masque_lane_target main)" "$_yt_aaaa"
-            ;;
-        mq_backup)
-            yt_guard_probe_masque_port "$(masque_lane_target backup)" "$_yt_aaaa"
-            ;;
-        *) printf '000\n' ;;
-    esac
+    _yt_res=$(yt_guard_probe_channel_detail "$_yt_ch" "$_yt_aaaa" "0")
+    printf '%s\n' "${_yt_res%%|*}"
+}
+
+yt_guard_format_detail_tag() {
+    _yt_fd_in="$1"
+    _yt_fd_nc=$(printf '%s' "$_yt_fd_in" | cut -d'|' -f2)
+    _yt_fd_nt=$(printf '%s' "$_yt_fd_in" | cut -d'|' -f3)
+    _yt_fd_pc=$(printf '%s' "$_yt_fd_in" | cut -d'|' -f4)
+    _yt_fd_pt=$(printf '%s' "$_yt_fd_in" | cut -d'|' -f5)
+    _yt_fd_rc=$(printf '%s' "$_yt_fd_in" | cut -d'|' -f6)
+    if [ "$_yt_fd_pc" = "-" ] || [ -z "$_yt_fd_pc" ]; then
+        printf 'n=%s/%ss' "$_yt_fd_nc" "$_yt_fd_nt"
+    elif [ "$_yt_fd_rc" != "-" ] && [ -n "$_yt_fd_rc" ]; then
+        printf 'n=%s/%ss,p=%s/%ss,rss=%s' "$_yt_fd_nc" "$_yt_fd_nt" "$_yt_fd_pc" "$_yt_fd_pt" "$_yt_fd_rc"
+    else
+        printf 'n=%s/%ss,p=%s/%ss' "$_yt_fd_nc" "$_yt_fd_nt" "$_yt_fd_pc" "$_yt_fd_pt"
+    fi
 }
 
 yt_guard_channel_label() {
@@ -314,13 +416,15 @@ yt_guard_refresh_and_verify_channel() {
             while [ "$_yt_try" -le "$_yt_max_tries" ]; do
                 warp_log "YouTube 403 自愈: ${_yt_label} 开始第 ${_yt_try}/${_yt_max_tries} 次重启换 IP"
                 if masque_refresh_one_nolock "$_yt_role" "$_yt_keep_bak"; then
-                    _yt_recheck=$(yt_guard_probe_masque_port "$_yt_port" "$_yt_aaaa")
+                    _yt_rd=$(yt_guard_probe_channel_detail "$_yt_ch" "$_yt_aaaa" "0")
+                    _yt_recheck=${_yt_rd%%|*}
+                    _yt_rtag=$(yt_guard_format_detail_tag "$_yt_rd")
                     if [ "$_yt_recheck" != "403" ] && ! yt_guard_is_transient_code "$_yt_recheck"; then
-                        warp_log "YouTube 403 自愈成功: ${_yt_label} 复测状态码=${_yt_recheck}"
+                        warp_log "YouTube 403 自愈成功: ${_yt_label} 双接口复测通过 (${_yt_rtag})"
                         _yt_healed=1
                         break
                     fi
-                    warp_log "YouTube 403 自愈复测: ${_yt_label} 第 ${_yt_try} 次重启后状态码=${_yt_recheck}"
+                    warp_log "YouTube 403 自愈复测: ${_yt_label} 第 ${_yt_try} 次重启后未通过 (${_yt_rtag})"
                 fi
                 _yt_try=$((_yt_try + 1))
                 [ "$_yt_try" -le "$_yt_max_tries" ] && sleep 2
@@ -374,6 +478,15 @@ yt_guard_run() {
     if warp_is_paused; then
         [ "$_yt_manual" = "1" ] && info "ℹ️ WARP 当前处于暂停状态，跳过检测"
         return 0
+    fi
+    if command -v warp_get_yt_stack >/dev/null 2>&1; then
+        _yt_stack_mode=$(warp_get_yt_stack)
+        if [ "$_yt_stack_mode" = "v4" ]; then
+            yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "YouTube 已固定走 V4，跳过 V6 巡检"
+            yt_guard_state_set "YT_GUARD_MAIN_SUMMARY" "跳过(YT栈=V4)"
+            [ "$_yt_manual" = "1" ] && info "ℹ️ 当前 YouTube 出口栈已固定为 IPv4 (yt-stack=v4)，已跳过 IPv6 403 巡检"
+            return 0
+        fi
     fi
 
     _yt_prev_mode=$(yt_guard_state_get "YT_GUARD_MODE" "")
@@ -433,12 +546,14 @@ yt_guard_run() {
             continue
         fi
 
-        _yt_code=$(yt_guard_probe_channel "$_yt_ch" "$_yt_aaaa")
+        _yt_d1=$(yt_guard_probe_channel_detail "$_yt_ch" "$_yt_aaaa" "1")
+        _yt_code=${_yt_d1%%|*}
+        _yt_tag1=$(yt_guard_format_detail_tag "$_yt_d1")
         [ "$_yt_code" != "000" ] && _yt_all_zero=0
 
         if yt_guard_is_transient_code "$_yt_code"; then
-            warp_log "YouTube 403 巡检: ${_yt_label} 返回瞬态状态 ${_yt_code}，跳过不刷新"
-            _yt_item="${_yt_label}:跳过(${_yt_code})"
+            warp_log "YouTube 403 巡检: ${_yt_label} 返回瞬态状态 (${_yt_tag1})，保留计数跳过刷新"
+            _yt_item="${_yt_label}:跳过(${_yt_tag1})"
             _yt_summary="${_yt_summary}${_yt_item} "
             yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             continue
@@ -447,32 +562,54 @@ yt_guard_run() {
         if [ "$_yt_code" != "403" ]; then
             yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
             yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
-            yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code})"
-            _yt_item="${_yt_label}:正常(${_yt_code})"
+            yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_tag1})"
+            _yt_item="${_yt_label}:正常(${_yt_tag1})"
             _yt_summary="${_yt_summary}${_yt_item} "
             yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
             continue
         fi
 
-        # 二次确认防抖：仅首次 403 不立即换 IP，等待 3s 后原地补探
+        # 3 选 2 防抖判定（专门捕获抖动型 403）：
+        # 首次命中 403 后等待 3s 做第 2 次双接口复测；
+        # 若第 2 次仍 403 立即换 IP；若非 403 则再等 3s 做第 3 次，再中 403 判为抖动型风控触发换 IP。
         sleep "$YT_DEBOUNCE_DELAY"
-        _yt_code2=$(yt_guard_probe_channel "$_yt_ch" "$_yt_aaaa")
+        _yt_d2=$(yt_guard_probe_channel_detail "$_yt_ch" "$_yt_aaaa" "0")
+        _yt_code2=${_yt_d2%%|*}
+        _yt_tag2=$(yt_guard_format_detail_tag "$_yt_d2")
         [ "$_yt_code2" != "000" ] && _yt_all_zero=0
-        if [ "$_yt_code2" != "403" ]; then
-            if ! yt_guard_is_transient_code "$_yt_code2"; then
-                yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
-                yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
-                yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_code2})"
-            fi
-            warp_log "YouTube 403 防抖: ${_yt_label} 二次确认恢复为 ${_yt_code2}，跳过刷新"
-            yt_guard_history_append "DEBOUNCE" "${_yt_label} 首次 403，二次确认恢复(${_yt_code2})"
-            _yt_item="${_yt_label}:防抖恢复(${_yt_code2})"
-            _yt_summary="${_yt_summary}${_yt_item} "
-            yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
+        if [ "$_yt_code2" = "403" ]; then
+            warp_log "YouTube 403 确认: ${_yt_label} 连续 2 次命中 403 (${_yt_tag1} -> ${_yt_tag2})，准备换 IP"
+            _yt_need_refresh="${_yt_need_refresh:+$_yt_need_refresh }$_yt_ch"
             continue
         fi
 
-        _yt_need_refresh="${_yt_need_refresh:+$_yt_need_refresh }$_yt_ch"
+        sleep "$YT_DEBOUNCE_DELAY"
+        _yt_d3=$(yt_guard_probe_channel_detail "$_yt_ch" "$_yt_aaaa" "0")
+        _yt_code3=${_yt_d3%%|*}
+        _yt_tag3=$(yt_guard_format_detail_tag "$_yt_d3")
+        [ "$_yt_code3" != "000" ] && _yt_all_zero=0
+        if [ "$_yt_code3" = "403" ]; then
+            warp_log "YouTube 403 抖动确诊: ${_yt_label} 3 选 2 命中 403 (${_yt_tag1} -> ${_yt_tag2} -> ${_yt_tag3})，准备换 IP"
+            yt_guard_history_append "FLAP" "${_yt_label} 抖动型 403 确诊 (${_yt_tag1} -> ${_yt_tag2} -> ${_yt_tag3})"
+            _yt_need_refresh="${_yt_need_refresh:+$_yt_need_refresh }$_yt_ch"
+            continue
+        fi
+
+        if ! yt_guard_is_transient_code "$_yt_code2" && ! yt_guard_is_transient_code "$_yt_code3"; then
+            yt_guard_state_set "CH_${_yt_ch}_STREAK" "0"
+            yt_guard_state_set "CH_${_yt_ch}_COOLDOWN" "0"
+            yt_guard_state_set "CH_${_yt_ch}_STATUS" "OK(${_yt_tag3})"
+            warp_log "YouTube 403 防抖: ${_yt_label} 后续 2 次复测均恢复 (${_yt_tag2} -> ${_yt_tag3})，跳过刷新"
+            yt_guard_history_append "DEBOUNCE" "${_yt_label} 首次 403，后续 2 次恢复 (${_yt_tag1} -> ${_yt_tag2} -> ${_yt_tag3})"
+            _yt_item="${_yt_label}:防抖恢复(${_yt_tag3})"
+        else
+            warp_log "YouTube 403 防抖: ${_yt_label} 复测含瞬态超时/5xx (${_yt_tag1} -> ${_yt_tag2} -> ${_yt_tag3})，保留计数跳过刷新"
+            yt_guard_history_append "DEBOUNCE" "${_yt_label} 首次 403，复测含瞬态 (${_yt_tag1} -> ${_yt_tag2} -> ${_yt_tag3})"
+            _yt_item="${_yt_label}:观察(${_yt_tag2}/${_yt_tag3})"
+        fi
+        _yt_summary="${_yt_summary}${_yt_item} "
+        yt_guard_is_main_channel "$_yt_ch" && _yt_main_summary="$_yt_item"
+        continue
     done
 
     # 若全部通道均返回 000（如 Google CDN 节点变动），失效 AAAA 缓存以便下轮刷新
@@ -882,12 +1019,13 @@ yt_guard_history_show() {
     awk -F'|' '
         $3 == "CHECK" { checks++ }
         $3 == "DEBOUNCE" { debounces++ }
+        $3 == "FLAP" { flaps++ }
         $3 == "HEAL" { heals++ }
         $3 == "FAIL" { fails++ }
         $3 == "COOLDOWN" { cooldowns++ }
         END {
-            printf "  统计概览  : 巡检 %d 次 | 防抖恢复 %d 次 | 自愈成功 %d 次 | 自愈失败 %d 次 | 熔断 %d 次\n",
-                checks+0, debounces+0, heals+0, fails+0, cooldowns+0
+            printf "  统计概览  : 巡检 %d 次 | 防抖恢复 %d 次 | 抖动确诊 %d 次 | 自愈成功 %d 次 | 自愈失败 %d 次 | 熔断 %d 次\n",
+                checks+0, debounces+0, flaps+0, heals+0, fails+0, cooldowns+0
         }
     ' "$YT_GUARD_HISTORY"
     echo "  日志文件  : $YT_GUARD_HISTORY"
