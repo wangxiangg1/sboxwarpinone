@@ -443,7 +443,7 @@ yt_guard_refresh_and_verify_channel() {
     esac
 }
 
-yt_guard_run() {
+yt_guard_run() (
     _yt_manual=0
     [ "${1:-}" = "--manual" ] && _yt_manual=1
 
@@ -451,33 +451,33 @@ yt_guard_run() {
     if ! command -v curl >/dev/null 2>&1; then
         warp_log "YouTube 403 巡检失败: 缺少 curl 命令 (PATH=${PATH})"
         [ "$_yt_manual" = "1" ] && err "❌ 缺少 curl 命令，无法执行检测"
-        return 1
+        exit 1
     fi
     if [ "$WARP_MODE" = "masque" ]; then
         if [ "$INIT" = "openrc" ] && ! command -v rc-service >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 rc-service 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 rc-service 命令"
-            return 1
+            exit 1
         elif [ "$INIT" = "systemd" ] && ! command -v systemctl >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 systemctl 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 systemctl 命令"
-            return 1
+            exit 1
         fi
     else
         if ! command -v ip >/dev/null 2>&1 || ! command -v wg >/dev/null 2>&1; then
             warp_log "YouTube 403 巡检失败: 缺少 ip 或 wg 命令 (PATH=${PATH})"
             [ "$_yt_manual" = "1" ] && err "❌ 缺少 ip 或 wg 命令"
-            return 1
+            exit 1
         fi
     fi
 
     if [ "$WARP_MODE" != "masque" ] && [ ! -f "$WARP_FILE" ]; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 尚未配置 WARP，跳过 YouTube 403 检测"
-        return 0
+        exit 0
     fi
     if warp_is_paused; then
         [ "$_yt_manual" = "1" ] && info "ℹ️ WARP 当前处于暂停状态，跳过检测"
-        return 0
+        exit 0
     fi
     if command -v warp_get_yt_stack >/dev/null 2>&1; then
         _yt_stack_mode=$(warp_get_yt_stack)
@@ -485,7 +485,7 @@ yt_guard_run() {
             yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "YouTube 已固定走 V4，跳过 V6 巡检"
             yt_guard_state_set "YT_GUARD_MAIN_SUMMARY" "跳过(YT栈=V4)"
             [ "$_yt_manual" = "1" ] && info "ℹ️ 当前 YouTube 出口栈已固定为 IPv4 (yt-stack=v4)，已跳过 IPv6 403 巡检"
-            return 0
+            exit 0
         fi
     fi
 
@@ -499,7 +499,7 @@ yt_guard_run() {
 
     if ! warp_lock; then
         [ "$_yt_manual" = "1" ] && warn "⚠️ 已有 WARP 管理或巡检任务正在执行，本次跳过"
-        return 0
+        exit 0
     fi
     trap 'warp_unlock' EXIT
     trap 'warp_unlock; exit 1' HUP INT TERM
@@ -508,7 +508,7 @@ yt_guard_run() {
     if ! yt_guard_is_valid_v6 "$_yt_aaaa"; then
         warp_log "YouTube 403 巡检跳过: DoH 获取 www.youtube.com AAAA 失败"
         [ "$_yt_manual" = "1" ] && err "❌ DoH 获取 www.youtube.com AAAA 失败，请检查网络连通性"
-        return 1
+        exit 1
     fi
 
     _yt_now=$(date +%s)
@@ -519,7 +519,7 @@ yt_guard_run() {
         warp_log "YouTube 403 巡检跳过: 未检测到运行中的 WARP 通道 (mode=${WARP_MODE}, init=${INIT})"
         yt_guard_state_set "YT_GUARD_LAST_SUMMARY" "未检测到运行中的 WARP 通道"
         [ "$_yt_manual" = "1" ] && warn "⚠️ 当前没有运行中的 WARP 通道"
-        return 0
+        exit 0
     fi
     if [ "$WARP_MODE" = "masque" ]; then
         _yt_max_retries="${YT_MAX_RETRIES:-2}"
@@ -670,8 +670,8 @@ yt_guard_run() {
         warp_invalidate_exit_ip_cache
     fi
     [ "$_yt_manual" = "1" ] && info "✅ YouTube IPv6 巡检完成: ${_yt_summary:-无异常}"
-    return 0
-}
+    exit 0
+)
 
 yt_guard_schedule_type() {
     if [ "$INIT" = "openrc" ] || [ "$OS_TYPE" = "alpine" ]; then
@@ -1063,6 +1063,7 @@ yt_guard_menu() {
             2)
                 info "⏳ 正在手动巡检 WARP 出口 YouTube IPv6 状态（约 5-15 秒），请稍候..."
                 yt_guard_run --manual
+                warp_invalidate_exit_ip_cache
                 pause
                 ;;
             3)

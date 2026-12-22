@@ -1950,6 +1950,10 @@ warp_refresh_slot_ip() {
         sleep 1
         if [ "$_warp_check_mode" = "yt" ]; then
             _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+            if [ -z "$_warp_new_ip" ]; then
+                sleep 2
+                _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 6 2>/dev/null || true)
+            fi
         else
             _warp_new_ip=$(warp_read_exit_ip "$_warp_iface" 4 2>/dev/null || true)
         fi
@@ -1982,7 +1986,11 @@ warp_refresh_slot_ip() {
         _warp_try=$((_warp_try + 1))
     done
 
-    warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新（Cloudflare 同 PoP 可能持续分配相同 IPv4）"
+    if [ "$_warp_check_mode" = "yt" ]; then
+        warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未脱离 YouTube 403（Cloudflare 同 PoP 可能持续分配受限 IPv6 段，建议改用 sbox warp yt-stack v4）"
+    else
+        warn "⚠️ 通道 $_warp_slot 已尝试 ${_warp_max_tries} 次，未完成刷新（Cloudflare 同 PoP 可能持续分配相同 IPv4）"
+    fi
     return 1
 }
 
