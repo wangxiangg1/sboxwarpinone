@@ -3,7 +3,7 @@
 # ==============================================================================
 # 脚本名称: sbox.sh  (Alpine / Debian / Ubuntu 通用轻量 sing-box 多入站安装 + 管理脚本)
 # 仓库项目: sboxwarpinone (全合一单文件版，支持内核态 WARP 多出口容灾与 age 加密内置 Origin TLS 证书)
-# 版本    : 1.2.23
+# 版本    : 1.2.24
 # 核心特性:
 #   - 多入站管理：同实例原生支持 Hysteria2 / VLESS+WS (CF CDN) / VLESS+Reality 共存
 #   - 新版无警告配置：完全对齐 sing-box 1.12+ / 1.14+ DNS 与 default_domain_resolver 语法
@@ -41,7 +41,7 @@ CERT_DIR="/etc/sing-box/certs"
 KEY_MAP="/etc/sing-box/reality_keys.json"
 NODE_ENV="/etc/sing-box/node.env"
 LOG_FILE="/var/log/sing-box.log"
-SCRIPT_VERSION="1.2.23"
+SCRIPT_VERSION="1.2.24"
 GH_PROXY="${GH_PROXY:-}"
 
 # 透明转发：以 sbox 名义被调用且带非保留参数时，直接交给官方 sing-box 核心
@@ -2080,11 +2080,14 @@ check_and_migrate_services() {
         fi
     fi
 
-    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）
+    # 2. 检查 WARP MASQUE 服务模板（仅当 WARP_MODE=masque 时）；内核态自动无感清理历史僵尸 IPv4/IPv6 地址
     _cm_tier_main=""
     _cm_tier_bak=""
     if command -v warp_load_mode_env >/dev/null 2>&1; then
         warp_load_mode_env
+        if [ "$WARP_MODE" != "masque" ] && command -v warp_prune_all_stale_addrs >/dev/null 2>&1; then
+            warp_prune_all_stale_addrs 0 || true
+        fi
         if [ "$WARP_MODE" = "masque" ] && command -v masque_calc_mem_tier >/dev/null 2>&1; then
             if masque_is_dual_arch; then
                 _cm_tier_main=$(masque_calc_mem_tier "dual-main")
@@ -3739,6 +3742,74 @@ warp_add_policy_rule() {
     return 1
 }
 
+warp_prune_stale_iface_addrs() {
+    _wp_iface="$1"
+    _wp_fam="$2"
+    _wp_keep=$(printf '%s' "${3:-}" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')
+    [ -n "$_wp_iface" ] && [ -n "$_wp_keep" ] || { printf '0\n'; return 0; }
+    ip link show dev "$_wp_iface" >/dev/null 2>&1 || { printf '0\n'; return 0; }
+    case "$_wp_keep" in
+        */*) ;;
+        *)
+            if [ "$_wp_fam" = "6" ]; then
+                _wp_keep="${_wp_keep}/128"
+            else
+                _wp_keep="${_wp_keep}/32"
+            fi
+            ;;
+    esac
+    if [ "$_wp_fam" = "6" ]; then
+        _wp_addrs=$(ip -6 addr show dev "$_wp_iface" scope global 2>/dev/null | awk '/inet6 / { print tolower($2) }' || true)
+    else
+        _wp_addrs=$(ip -4 addr show dev "$_wp_iface" scope global 2>/dev/null | awk '/inet / { print tolower($2) }' || true)
+    fi
+    [ -n "$_wp_addrs" ] || { printf '0\n'; return 0; }
+    # 安全保护：仅当目标活跃地址确实已在网卡上时，才清理其余历史旧地址
+    printf '%s\n' "$_wp_addrs" | grep -Fxq "$_wp_keep" || { printf '0\n'; return 0; }
+    _wp_removed=0
+    for _wp_a in $_wp_addrs; do
+        [ "$_wp_a" = "$_wp_keep" ] && continue
+        if ip "-$_wp_fam" address del "$_wp_a" dev "$_wp_iface" >/dev/null 2>&1; then
+            _wp_removed=$((_wp_removed + 1))
+        fi
+    done
+    printf '%s\n' "$_wp_removed"
+}
+
+warp_prune_all_stale_addrs() {
+    _wqa_quiet="${1:-0}"
+    command -v ip >/dev/null 2>&1 || return 0
+    command -v warp_load_mode_env >/dev/null 2>&1 && warp_load_mode_env
+    [ "${WARP_MODE:-}" = "masque" ] && return 0
+    [ -s "$WARP_FILE" ] || return 0
+    _wqa_total=0
+    _wqa_detail=""
+    _wqa_slot=1
+    while [ "$_wqa_slot" -le 3 ]; do
+        _wqa_if=$(warp_interface_name "$_wqa_slot")
+        if ip link show dev "$_wqa_if" >/dev/null 2>&1; then
+            _wqa_acc=$(warp_account_json "$_wqa_slot" 2>/dev/null || true)
+            if [ -n "$_wqa_acc" ]; then
+                _wqa_v4=$(printf '%s\n' "$_wqa_acc" | jq -r '.v4 // empty' 2>/dev/null || true)
+                _wqa_v6=$(printf '%s\n' "$_wqa_acc" | jq -r '.v6 // empty' 2>/dev/null || true)
+                _wqa_r4=$(warp_prune_stale_iface_addrs "$_wqa_if" 4 "$_wqa_v4")
+                _wqa_r6=$(warp_prune_stale_iface_addrs "$_wqa_if" 6 "$_wqa_v6")
+                _wqa_sum=$((_wqa_r4 + _wqa_r6))
+                if [ "$_wqa_sum" -gt 0 ]; then
+                    _wqa_total=$((_wqa_total + _wqa_sum))
+                    _wqa_detail="${_wqa_detail:+$_wqa_detail, }${_wqa_if}:-${_wqa_sum}"
+                fi
+            fi
+        fi
+        _wqa_slot=$((_wqa_slot + 1))
+    done
+    if [ "$_wqa_total" -gt 0 ]; then
+        warp_log "已自动清理历史僵尸地址共 ${_wqa_total} 个 (${_wqa_detail})"
+        [ "$_wqa_quiet" = "1" ] || info "🧹 已自动清理 WARP 网卡上 ${_wqa_total} 个历史旧 IP 地址 (${_wqa_detail})"
+    fi
+    return 0
+}
+
 warp_apply_interface() {
     _warp_slot="$1"
     _warp_endpoint="$2"
@@ -3793,11 +3864,13 @@ warp_apply_interface() {
     rm -f "$_warp_key_file"
 
     ip -4 address replace "$_warp_v4" dev "$_warp_iface" || return 1
+    warp_prune_stale_iface_addrs "$_warp_iface" 4 "$_warp_v4" >/dev/null 2>&1 || true
     ip link set mtu 1280 up dev "$_warp_iface" || return 1
     ip -4 route replace default dev "$_warp_iface" table "$_warp_table" || return 1
     warp_add_policy_rule 4 "$_warp_iface" "$_warp_table" || return 1
 
     if ip -6 address replace "$_warp_v6" dev "$_warp_iface" 2>/dev/null; then
+        warp_prune_stale_iface_addrs "$_warp_iface" 6 "$_warp_v6" >/dev/null 2>&1 || true
         ip -6 route replace default dev "$_warp_iface" table "$_warp_table" || return 1
         warp_add_policy_rule 6 "$_warp_iface" "$_warp_table" || return 1
     else
@@ -3824,7 +3897,7 @@ warp_read_exit_ip() {
     _warp_ip_iface="$1"
     _warp_ip_family="$2"
     _warp_ip_trace=$(curl -fsS "-$_warp_ip_family" --interface "$_warp_ip_iface" \
-        --connect-timeout 1 --max-time 3 "$WARP_CHECK_URL" 2>/dev/null) || return 1
+        --connect-timeout 2 --max-time 4 "$WARP_CHECK_URL" 2>/dev/null) || return 1
     _warp_ip_mode=$(printf '%s\n' "$_warp_ip_trace" | awk -F= '$1 == "warp" { print $2; exit }')
     case "$_warp_ip_mode" in
         on|plus) ;;
@@ -5036,6 +5109,7 @@ warp_repair_once() (
     trap 'warp_unlock' EXIT
     trap 'warp_unlock; exit 1' HUP INT TERM
 
+    warp_prune_all_stale_addrs 1 || true
     warp_ensure_fallback_state || exit 1
     _warp_mode=$(warp_fallback_mode)
     _warp_allow_reg=1
@@ -9399,40 +9473,40 @@ yt_guard_command() {
 write_embedded_origin_age() {
     cat <<'__EMBEDDED_ORIGIN_AGE_EOF__' > "$1"
 -----BEGIN AGE ENCRYPTED FILE-----
-YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBMMUJIblg3VDRCYW9RNVhW
-Q0dDbklBIDE0CnRVZk9RWUJBSXRpTFd3TFVkQTRHcHk5OTVIUjNSRXhxdFkyZ0ht
-Qm95aFUKLS0tIExMOWR1R3czODBUT2pvcTkwUnZ6c1dMT21obC9UMjBiTEx5a2l2
-dEJFUVEKi60QVKgrBc5HUlDdC68/7NdPudTqyiyrOX6XYbdOBVoFUp+4Z6KYKk94
-MtUpBT9MVII7b6WPUc9toiXvx4TLRd0k1HXIlDyA0GKLJB72cG3WRm2OnNaDn/FR
-h5cCy8ATQ/ger6ubg9oVfQChDFaNb6V7rDnfdtu5mHie0f/ozwIs6jxkx8D/s+co
-Slr9rgWJqFicWXNUOx2GjSj6mzzWPHF/JttTPxZfNNP/f1fUI1KWAt5Qo4EjbsQE
-+htax2lR+xGdbmUWUZenzRaY2OVWgUOZA+3q+0KSrWtsnNLFK4HUl0o0hbOFbIlV
-DJCl5fKMWk6gRImO3Ktw7kYHkG+R15ktds4vNmxK8LGT7lI6+9R7jOWVTCnJyKxl
-S7uA9PSduYeg8gFVOlHGCtC6sGvvHMDHJw0m557L88epRghjGtRdPx8qdYz43rNz
-Su6JdPrQLtnwtJyK77e0qCy0XErIBAg7ZScsmSJrACx2QNHNK+Ex5BE3ieMheKmS
-W/OpDioOq1jMMgmkfuEi/+EaJycW1ekaFojVfTV3YjehQi3sijbH9fHm7Vv5Jzls
-/MNzEGbScBEpGFCGODcuKkoH+sGtj0DKcpNMrGy+0m1U+XnS0Gb90UR6kjAmc3jr
-/mwSt4njol2wibjjbSUexnBNof9b7VZKvajYfjuGlB2/7qyY0V5ncccj/AnqZHGz
-zfKPM2EJ4O+dLNB3/TyY2qab71T0odI/PJreKJLz+2Io/DMBMNtQ3xaqay1upIEJ
-hCNvFRSHtpr1lmbhF8fhkehsuJKp8W43yN7FPw7jmbakdo5lSP9sISO+UBabidGu
-vSCkIuJQOL9+1tOQgEfUtzlk3SkDfMtw7h4Ge3nbfnBsA5ZPp6CoQO2Xx+W6oyTn
-bqpVJPaCDBZlmIzTqQfVzAyyJF0u5Wa6Ur8+ZammGp7R+uTM/t8zWU9eVphTBf5w
-7TbX8ctfQR2th94C81XrBirFLmQp9zSilHasftTe/8E77XGSLeD7EkMOo4s/zmzb
-Ex13q7uiErh099MpCIHlOqZe83Km+1xTiVmwwCwzCjes/t8ve0d8haQcd5B5fDrT
-ujgyd4fEvCEXnSQX0dtZxAQ2IUyVz8qQ7Z9GWnwFIlTnTTmlNgfmqWYXWghLKLal
-1N2Ii4iapRXBPhbhVyFdoa95/el9jydvNeMQaZ4tRJRGidabq4i+ZWtsXWfOtBsX
-ljbG+s1zgZSsklp2kMaEK1xqrNo2/ctnmIcrWFYykXBG1qPvDCWufiLvrHula+Q+
-y/DAyPCbneomaFw3y+d37nExNZDYPWRnOzJ6p45hxhE0Llc5on0ozRSdnAxZqlur
-ZxqPwELFczum5Nta76c990xV6radoUecq3jiON+Z34nRCRASgzZnJ0E3vUAFkmxO
-YG9u+F8IYiJHptJ7WWJ95svm8RuiPBx1vhAYcK6zBaErlj0wJKdMoMQXRuePRtUs
-ZX5YBNTk2zyQiEoq5tSeb/9EAdHStYjkP/+qUV8Iw3Spi60PLfw+i1u3vgUWaI2q
-ii8YZXEF1fABPr32ddcGivjdi+/7wQP6dLDFpGwRvs8+GO4/IZDaY974jWiSTU1A
-Wg7iOgXo7S/9HYlmifPIMuCSVX8O4RreaqDZPdwz6lw2Z/1mwKk6awEZ6Wq1JF8X
-jULa7oLBz4EhuSUQDiSrA+Xf1soZKGkQnlcG227KBG0pFAy6svDORHpDdxVIqYB3
-8BPNu9poeD9J5jxYpf8kvbVhyb85HwPvvCKqZIPjDv75x1RgU9QLjth9j1WMNef+
-LnMGoLCeF1DcNe/Yx1TWeD7JXkOB2Ih1Oj24LBBb1hlBHkBU546nh2rULBH441bK
-UINsCPsZ1/0nn+zFenXf/1JpFS0//ULSpGCUlQBoWZ0Slkq8rl5ud77JQfKP7dWl
-rmPKkbwue7Fsu+ZY3E3oO/xD3zQe
+YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCAyZWRLc1ZWbzZWMms3Vnl1
+WjlZWWZnIDE0CnVWNnZYbW4rblNLbEQzanlQdXdxVy8wajYwa1cxWUNaQUVuUytn
+Nko1NkUKLS0tIEhEYXQ0TXJPb2lXOFNuVW9mck1Kd1hOUDU5TmFka1pwV09Pem1z
+ZHZqWGcKtEagVik01P5l5QnWTSQDvFk3NcRzr/+AEML3rU/I31JA40lHsR01InB0
+64AEcPz0u3OBuiYSV9rpGCrZK9ETsIef7xduCvud3UlrKwoexPO9U+dmvBznt1xP
+vyN3Ac7LySn1M2oDEKeiTxsIJIkxvMu5TNqMBeTlbttFXAYvbpKXkddGJFvvuIqL
+M8j4fb2V235aIRCorkbjx0SCQr8bhywjIpHBWfWrgpDD77rqmrrlT0/HLs+DimP2
+4CSMpx+tXxt5eBep+Xu/PUJxWDXVxoI+5nDGHt7CfoLfCK4GFl80ESndHgTM8E8a
+oR7cRUfDNM2QUHcfe/7I8z7LxJhYuUgOB1qTZ0kHK46vczlQ2Dg3BQ4djGklCX5h
+hxfd7V+7e2uAQe61so9MyVQAapLyKZ2XRNtV7zV+MA2dqXKSKsAGR9trabSXsq2O
+B1/cfwb1Ki1wEnlWuOQcPqtt7OEmSTC1Is0Bhym6+MGIcb7C6NVnT/Uj2NEeDAkm
+b7lze5BdY68bNSM/QwdWW/TmT+2nLqqYrJzp6MeRYg45JPwm0lZTGkO8Oo7ki3BB
+4/nfOsE3wIudhXC1byMqKo9aMmY45MN+p4mpqVndGeAJ40ncEM7HzR5Bf5QwbdTU
+q4AymswpYNYfNwyVmzlTHn7HtYHVYRDPC/1N9P85D3yscdK7Ei1OYcNrkdVpfCIS
+ZIR0NNzJ7NDj9SMV7BOJGND0frtTtB5fsUjPXT3TWSsbKh8RoONm06H6sPejXsQe
+7XRfY6eH/D/yAWk+CqWhsADg+OeyORja03/ULwdyb88PDeVWySgfYG7H0XQESKkw
+vT4P4XIb+ws1Q1scCtRM/uz1Tu1qnlRbxurVcHQlo/MRlZJZVoBuSkEf0Svpkesh
+sz8VOT8yjMubUuZ6fUdMbYBrS0S34MjPhNyvmvqHi3lSmlYMCHlOQ7XYMMckMpTc
+4MD3DfgDJAdaU4xKVolBl86J/qpQyky+I8XKnWcZNeG9rykyCD6IjdCi6MY5eSbK
+lP8QR1OTaYHorNwitZ7dlbzBdgEqTwaUXyit1nYQ1V3zqpy8uJY1H2yTCXAwFvfl
+SE8bxynMEYPplc4vJIkbX8uPMYz7shMT9N5O6RcKXO2UHD1fmEwRtZoCgu1HwCEX
+eox6kjROQxqW09n9e34X3SpVt9JgIFVasss4bP+OqDKmTXeIYv7BlVteTYsBEIaz
+SMR8a43+2QsjH30HVRQl7ULyi5vTHFIMTvDguORXLIK2A/1i76OUlV0Tm1guHH5r
+ZKtCfEc7hYTHLUPFpWs1le/BQur7Aa2NWkPdEIx1KyqDXzsNwn2ypHAmzkqv1qSI
+74Dqb3V4+wm8e47qqfPL0/dm5Bn+NFIibVCPnwe8KzPGhpyfIG9yAALUjks2ftn4
+YyTKL66rKkqfpW77kDs/VtDVlIAu54igZBIy6f3KE6qhxcJVbU37b7Lp9vwqETJ+
+jTUruYgtUBFVk9n/0J1EaLP2z0kbHmSalMUAJVkPrPkjtGPL4BTMUJK20naimzjl
+qfNtK4Zs5iQvibGEcWGPc3FUj0uw+RNNia+rmRC4iiz+diO/InFUrKFDAAsv8UIX
+zD0WTy+CXDkKYmxS94NTKgzcpRTXAZ9OtYaRBaSjGPIQ0sHk16QDO6MBaKl4zLtR
+iRrKG2g9LzAe84pnO+bB9/C0uNT/DKCBiYQKC1isoCgUpTboiRZF1q1E9OQYSqPG
+KAJqpRfLyV+qK15GS6noqB5a1jT55M4q7ugulDtSY+PsTVb6lib1HfU1NtC9sdwk
+/UANF6S+fQx/z0KQJOcn/ONYcGdndyoc5pjJzVvKHeubBI5S5DIhrVpNlfa1/gHE
+mxbRmdTabTVaw+JqL6pc4RxmVyS7jCvaqy9Karl/6GGbMTO2/w8gYJtuILb9sx/C
+Ei9gJfcvSzncF3Apdm+A/g6nkx6C
 -----END AGE ENCRYPTED FILE-----
 __EMBEDDED_ORIGIN_AGE_EOF__
 }
